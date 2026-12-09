@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub agent_allowed_domains: Vec<String>,
     pub agent_denied_domains: Vec<String>,
     pub show_audit_log: bool,
+    pub no_sandbox: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +73,7 @@ impl AppConfig {
         let mut start_urls: Vec<String> = Vec::new();
         let mut update_filters = false;
         let mut show_audit_log = false;
+        let mut no_sandbox = false;
 
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -122,6 +124,8 @@ impl AppConfig {
                 agent_allow_screenshot = true;
             } else if arg == "--show-audit-log" {
                 show_audit_log = true;
+            } else if arg == "--no-sandbox" {
+                no_sandbox = true;
             }
         }
 
@@ -138,6 +142,7 @@ impl AppConfig {
             agent_allowed_domains,
             agent_denied_domains,
             show_audit_log,
+            no_sandbox,
         }
     }
 

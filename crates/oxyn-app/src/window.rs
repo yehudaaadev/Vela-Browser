@@ -52,6 +52,7 @@ const ID_BTN_SHARE_AI: u16 = 1008;
 const ID_BTN_AGENT: u16 = 1009;
 const ID_BTN_COPY_TOKEN: u16 = 1010;
 const ID_BTN_AUDIT: u16 = 1011;
+const ID_BTN_SANDBOX: u16 = 1012;
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
 const ID_TAB_CLOSE_BASE: u16 = 3000;
@@ -243,10 +244,15 @@ pub fn sync_address_bar(force: bool) {
     }
 
     if !main_hwnd.is_null() {
-        let win_title = if title.is_empty() || title == "Oxyn" {
-            "Oxyn".to_string()
+        let sandbox_tag = if tabs::is_sandbox_active() {
+            ""
         } else {
-            format!("{title} - Oxyn")
+            " [UNSANDBOXED]"
+        };
+        let win_title = if title.is_empty() || title == "Oxyn" {
+            format!("Oxyn{sandbox_tag}")
+        } else {
+            format!("{title} - Oxyn{sandbox_tag}")
         };
         let wide = to_wide(&win_title);
         unsafe {
@@ -265,6 +271,7 @@ pub fn sync_nav_buttons() {
         share_hwnd,
         agent_hwnd,
         tok_hwnd,
+        sbx_hwnd,
         can_back,
         can_fwd,
         is_loading,
@@ -291,6 +298,7 @@ pub fn sync_nav_buttons() {
             s.toolbar.share_ai,
             s.toolbar.agent,
             s.toolbar.copy_token,
+            s.toolbar.sandbox,
             b,
             f,
             l,
@@ -333,6 +341,14 @@ pub fn sync_nav_buttons() {
         }
         if !tok_hwnd.is_null() {
             EnableWindow(tok_hwnd, i32::from(agent_on));
+        }
+        if !sbx_hwnd.is_null() {
+            let label = to_wide(if tabs::is_sandbox_active() {
+                "SBX:ON"
+            } else {
+                "SBX:OFF"
+            });
+            SetWindowTextW(sbx_hwnd, label.as_ptr());
         }
     }
 }
@@ -540,6 +556,7 @@ fn layout_chrome_and_browser() {
         agent,
         copy_token,
         audit,
+        sandbox,
         active_child,
     ) = tabs::with_state(|s| {
         let child = s
@@ -559,6 +576,7 @@ fn layout_chrome_and_browser() {
             s.toolbar.agent,
             s.toolbar.copy_token,
             s.toolbar.audit,
+            s.toolbar.sandbox,
             child,
         )
     });
@@ -588,11 +606,24 @@ fn layout_chrome_and_browser() {
     let agent_w = 56;
     let tok_w = 38;
     let audit_w = 38;
+    let sbx_w = 56;
     let gap = 4;
     let mut x = 6;
 
-    let right_controls_w =
-        pin_w + gap + shield_w + gap + share_w + gap + agent_w + gap + tok_w + gap + audit_w + 8;
+    let right_controls_w = pin_w
+        + gap
+        + shield_w
+        + gap
+        + share_w
+        + gap
+        + agent_w
+        + gap
+        + tok_w
+        + gap
+        + audit_w
+        + gap
+        + sbx_w
+        + 8;
     let addr_w = (width - (x + (btn_w + gap) * 3 + 2) - right_controls_w - gap).max(80);
 
     unsafe {
@@ -619,6 +650,7 @@ fn layout_chrome_and_browser() {
             (agent, agent_w),
             (copy_token, tok_w),
             (audit, audit_w),
+            (sandbox, sbx_w),
         ] {
             if !h.is_null() {
                 MoveWindow(h, x, nav_y, w, nav_h, 1);
@@ -673,6 +705,14 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_BTN_AGENT => tabs::toggle_agent_server(),
                     ID_BTN_COPY_TOKEN => tabs::copy_agent_token_to_clipboard(),
                     ID_BTN_AUDIT => tabs::show_audit_log_dialog(),
+                    ID_BTN_SANDBOX => {
+                        let msg = if tabs::is_sandbox_active() {
+                            "CEF Windows sandbox is ACTIVE (launched via bootstrap.exe)."
+                        } else {
+                            "CEF sandbox is DISABLED (--no-sandbox / unbundled dev build). Do not browse untrusted sites."
+                        };
+                        show_info_dialog("Oxyn Sandbox Status", msg);
+                    }
                     id if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&id) => {
                         let idx = (id - ID_TAB_SELECT_BASE) as usize;
                         let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
@@ -791,6 +831,7 @@ fn create_toolbar_controls(parent: HWND) {
     let agent = create_btn("AI:OFF", ID_BTN_AGENT);
     let copy_token = create_btn("Tok", ID_BTN_COPY_TOKEN);
     let audit = create_btn("Log", ID_BTN_AUDIT);
+    let sandbox = create_btn("SBX:OFF", ID_BTN_SANDBOX);
 
     let empty = to_wide("");
     let address = unsafe {
@@ -834,6 +875,7 @@ fn create_toolbar_controls(parent: HWND) {
         s.toolbar.agent = agent;
         s.toolbar.copy_token = copy_token;
         s.toolbar.audit = audit;
+        s.toolbar.sandbox = sandbox;
         s.toolbar.new_tab = new_tab;
         s.toolbar.font = font as isize;
     });

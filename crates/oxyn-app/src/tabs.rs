@@ -45,6 +45,7 @@ pub struct ToolbarHandles {
     pub agent: HWND,
     pub copy_token: HWND,
     pub audit: HWND,
+    pub sandbox: HWND,
     pub new_tab: HWND,
     pub font: isize,
 }
@@ -63,6 +64,7 @@ pub struct BrowserState {
     pub runtime: HashMap<TabId, TabRuntime>,
     pub config: AppConfig,
     pub agent_handle: Option<AgentServerHandle>,
+    pub sandbox_active: bool,
     pub closing_window: bool,
 }
 
@@ -87,8 +89,10 @@ impl Default for BrowserState {
                 agent_allowed_domains: Vec::new(),
                 agent_denied_domains: Vec::new(),
                 show_audit_log: false,
+                no_sandbox: false,
             },
             agent_handle: None,
+            sandbox_active: false,
             closing_window: false,
         }
     }
@@ -112,6 +116,14 @@ pub fn init_config(cfg: AppConfig) {
             .set_sleep_timeout(Duration::from_secs(cfg.sleep_timeout_secs));
         s.config = cfg;
     });
+}
+
+pub fn set_sandbox_active(active: bool) {
+    with_state_mut(|s| s.sandbox_active = active);
+}
+
+pub fn is_sandbox_active() -> bool {
+    with_state(|s| s.sandbox_active)
 }
 
 pub fn open_startup_tabs() {

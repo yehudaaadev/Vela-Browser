@@ -15,12 +15,33 @@ security advisory (GitHub Security Advisories when hosted on GitHub). Include:
 We aim to acknowledge reports within 72 hours and provide an assessment or
 remediation timeline within 7 days.
 
-## Stage 1 Security Notice
+## Sandbox and Process Isolation
 
-- **CEF sandbox is disabled in Stage 1**: `oxyn-app` depends on `cef` with
-  `default-features = false` (`no_sandbox = 1`) so `cargo run -p oxyn-app` can
-  execute directly during early local development without `bootstrap.exe` and
-  `cdylib` bundling. Do not use Stage 1 builds to browse untrusted sites as a
-  daily driver until sandboxing and `oxyn-adblock` are enabled in later stages.
-- **Zero telemetry**: Oxyn does not collect telemetry, analytics, or crash
-  reports and makes no unsolicited outbound network calls at startup.
+- **Bundled release builds (`scripts/bundle-release.ps1`):** `oxyn-app` builds as
+  a `cdylib` (`oxyn-app.dll`) with `cef` feature `sandbox` enabled and runs via
+  CEF's `bootstrap.exe` (`oxyn-app.exe`) with `Settings { no_sandbox: 0, .. }` and
+  non-null `sandbox_info`. CEF renderer, GPU, and sandboxed utility subprocesses
+  run under Windows restricted tokens / AppContainer sandboxing, and the UI
+  displays `SBX:ON`.
+- **Unbundled dev runs (`cargo run -p oxyn-app --no-default-features -- --no-sandbox`):**
+  Direct binary execution without `bootstrap.exe` cannot initialize the Windows
+  CEF sandbox. Dev builds require `--no-sandbox` (or debug assertions), log a
+  startup warning, show `SBX:OFF`, and append `[UNSANDBOXED]` to the window title.
+  Release binary execution without `bootstrap.exe` and without `--no-sandbox`
+  is refused at startup.
+- **What is protected:** Web page JavaScript/DOM/rendering runs inside sandboxed
+  CEF subprocesses; local MCP agent endpoints (`127.0.0.1`) require a per-session
+  256-bit bearer token, reject non-loopback `Host`/`Origin` and CORS preflights,
+  cannot read cookies/passwords/storage or execute arbitrary JS, and prompt native
+  Win32 dialogs for sensitive actions and downloads.
+- **What is NOT protected:**
+  - Any user-approved `cargo run --no-default-features -- --no-sandbox` session runs
+    unsandboxed renderer processes.
+  - Because the browser process itself runs under the current user's Windows account,
+    local malware running as the same Windows user can read the user's token file
+    in `%LOCALAPPDATA%\Oxyn\` or attach to processes.
+  - No zero-day Chromium/CEF sandbox escapes can be mitigated in Oxyn beyond keeping
+    the pinned `cef` version updated.
+- **Zero telemetry:** Oxyn collects no telemetry, analytics, or crash reports and
+  makes no unsolicited outbound network calls at startup (manual filter updates
+  via `--update-filters` contact only `easylist.to`).
