@@ -22,3 +22,22 @@ Oxyn builds on the following third-party open-source components:
 - Repository: <https://github.com/microsoft/windows-rs>
 - License: Apache-2.0 OR MIT
 - Usage: Win32 API bindings for the Windows desktop host shell (`oxyn-app`).
+
+## adblock (`adblock-rust`)
+
+- Repository: <https://github.com/brave/adblock-rust>
+- License: MPL-2.0
+- Usage: Filter-list parsing and network request blocking engine (`oxyn-adblock`).
+
+## rust-url (`url`)
+
+- Repository: <https://github.com/servo/rust-url>
+- License: Apache-2.0 OR MIT
+- Usage: URL parsing, host extraction, and tracking query-parameter stripping (`oxyn-adblock`).
+
+## EasyList and EasyPrivacy
+
+- Source: <https://easylist.to/easylist/easylist.txt>, <https://easylist.to/easylist/easyprivacy.txt>
+- Attribution: The EasyList authors
+- License: Dual-licensed under GPL-3.0-or-later OR CC-BY-SA-3.0-or-later
+- Usage: Bundled default ad and tracker filter lists under `assets/filters/` (and optional user-triggered updates).
