@@ -418,6 +418,35 @@ wrap_display_handler! {
     }
 }
 
+fn inject_cosmetic_css(frame: &mut Frame, page_url: &str) {
+    let css = adblock_engine()
+        .and_then(|lock| lock.read().ok())
+        .and_then(|eng| eng.cosmetic_css_for_url(page_url));
+    let Some(css) = css else {
+        return;
+    };
+    let Ok(css_json) = serde_json::to_string(&css) else {
+        return;
+    };
+    let script = format!(
+        "(function(){{\
+            var id='oxyn-cosmetic-filter';\
+            var apply=function(){{\
+                var root=document.head||document.documentElement;\
+                if(!root)return;\
+                var el=document.getElementById(id);\
+                if(!el){{el=document.createElement('style');el.id=id;root.appendChild(el);}}\
+                el.textContent={css_json};\
+            }};\
+            if(document.head||document.documentElement)apply();\
+            else document.addEventListener('DOMContentLoaded',apply,{{once:true}});\
+        }})();"
+    );
+    let js = CefString::from(script.as_str());
+    let script_url = CefString::from("oxyn://cosmetic-filter");
+    frame.execute_java_script(Some(&js), Some(&script_url), 0);
+}
+
 wrap_load_handler! {
     struct OxynLoadHandler {
         tab_id: TabId,
@@ -440,6 +469,19 @@ wrap_load_handler! {
             );
         }
 
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            if let Some(frame) = frame {
+                let frame_url = CefString::from(&frame.url()).to_string();
+                inject_cosmetic_css(frame, &frame_url);
+            }
+        }
+
         fn on_load_end(
             &self,
             _browser: Option<&mut Browser>,
@@ -450,6 +492,8 @@ wrap_load_handler! {
             let Some(frame) = frame else {
                 return;
             };
+            let frame_url = CefString::from(&frame.url()).to_string();
+            inject_cosmetic_css(frame, &frame_url);
             if frame.is_main() == 0 {
                 return;
             }

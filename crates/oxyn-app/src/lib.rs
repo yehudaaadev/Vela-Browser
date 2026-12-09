@@ -87,8 +87,21 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         eprintln!("[oxyn] CEF sandbox: ACTIVE");
     }
 
-    let mut adblock_engine =
-        oxyn_adblock::AdblockEngine::from_bundled_and_override(Some(&config::filters_dir()));
+    let filters_dir = config::filters_dir();
+    let (mut adblock_engine, ab_stats) =
+        oxyn_adblock::AdblockEngine::from_bundled_and_override_cached(
+            Some(&filters_dir),
+            Some(&filters_dir),
+        );
+    eprintln!(
+        "[oxyn] Adblock engine loaded in {} ms ({})",
+        ab_stats.elapsed_ms,
+        if ab_stats.from_cache {
+            "cached"
+        } else {
+            "compiled"
+        }
+    );
     adblock_engine.set_enabled(cfg.adblock_enabled);
     adblock_engine.set_allowlist(cfg.allowlist.iter().cloned());
     cef_app::init_adblock(adblock_engine);

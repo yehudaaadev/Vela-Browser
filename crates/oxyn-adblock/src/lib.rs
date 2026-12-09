@@ -9,6 +9,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::Instant,
 };
 
 use adblock::{
@@ -40,6 +41,49 @@ const EXACT_TRACKING_PARAMS: &[&str] = &[
     "_hsenc",
     "_hsmi",
     "mkt_tok",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineLoadStats {
+    pub elapsed_ms: u128,
+    pub from_cache: bool,
+}
+
+const CACHE_FORMAT_VERSION: &str = "oxyn-adblock-v1";
+
+/// Common generic ad class names queried against the engine's generic cosmetic rules
+/// when `$generichide` is not active on a page.
+const COMMON_GENERIC_AD_CLASSES: &[&str] = &[
+    "ad",
+    "ads",
+    "ad-banner",
+    "ad-box",
+    "ad-container",
+    "ad-slot",
+    "ad-wrapper",
+    "adsbox",
+    "advert",
+    "advertisement",
+    "banner-ad",
+    "google-ad",
+    "adsbygoogle",
+    "dfp-ad",
+    "sponsored",
+    "sponsored-content",
+    "taboola",
+    "outbrain",
+];
+
+const COMMON_GENERIC_AD_IDS: &[&str] = &[
+    "ad",
+    "ads",
+    "ad-banner",
+    "ad-container",
+    "ad-slot",
+    "ad-wrapper",
+    "google_ads_iframe",
+    "top-ad",
+    "sidebar-ad",
 ];
 
 #[derive(Debug, Clone)]
@@ -74,6 +118,18 @@ impl AdblockEngine {
     /// Loads user-updated filter lists from `override_dir` when present and non-empty,
     /// falling back per file to the locally bundled EasyList and EasyPrivacy lists.
     pub fn from_bundled_and_override(override_dir: Option<&Path>) -> Self {
+        let (engine, _) = Self::from_bundled_and_override_cached(override_dir, None);
+        engine
+    }
+
+    /// Loads the compiled engine from disk cache in `cache_dir` when the filter-list
+    /// fingerprint matches, rebuilding and persisting the serialized `.dat` cache only
+    /// when the filter lists change.
+    pub fn from_bundled_and_override_cached(
+        override_dir: Option<&Path>,
+        cache_dir: Option<&Path>,
+    ) -> (Self, EngineLoadStats) {
+        let start = Instant::now();
         let easylist_override = override_dir
             .and_then(|d| fs::read_to_string(d.join("easylist.txt")).ok())
             .filter(|s| !s.trim().is_empty());
@@ -86,7 +142,104 @@ impl AdblockEngine {
             .as_deref()
             .unwrap_or(BUNDLED_EASYPRIVACY);
 
-        Self::from_filter_lists(&[easylist, easyprivacy])
+        let fingerprint = compute_filter_fingerprint(&[easylist, easyprivacy]);
+        if let Some(dir) = cache_dir {
+            let dat_path = dir.join("engine-cache.dat");
+            let meta_path = dir.join("engine-cache.meta");
+            if let Ok(saved_fp) = fs::read_to_string(&meta_path)
+                && saved_fp.trim() == fingerprint
+                && let Ok(bytes) = fs::read(&dat_path)
+            {
+                let mut engine = Engine::default();
+                if engine.deserialize(&bytes).is_ok() {
+                    return (
+                        Self {
+                            engine,
+                            enabled: true,
+                            allowlist: HashSet::new(),
+                        },
+                        EngineLoadStats {
+                            elapsed_ms: start.elapsed().as_millis(),
+                            from_cache: true,
+                        },
+                    );
+                }
+            }
+        }
+
+        let built = Self::from_filter_lists(&[easylist, easyprivacy]);
+        if let Some(dir) = cache_dir {
+            let _ = fs::create_dir_all(dir);
+            let dat_path = dir.join("engine-cache.dat");
+            let meta_path = dir.join("engine-cache.meta");
+            let dat_tmp = dir.join("engine-cache.dat.tmp");
+            let meta_tmp = dir.join("engine-cache.meta.tmp");
+            let serialized = built.engine.serialize();
+            if fs::write(&dat_tmp, &serialized).is_ok()
+                && fs::write(&meta_tmp, &fingerprint).is_ok()
+            {
+                let _ = fs::remove_file(&dat_path);
+                let _ = fs::remove_file(&meta_path);
+                let _ = fs::rename(&dat_tmp, &dat_path);
+                let _ = fs::rename(&meta_tmp, &meta_path);
+            }
+        }
+
+        (
+            built,
+            EngineLoadStats {
+                elapsed_ms: start.elapsed().as_millis(),
+                from_cache: false,
+            },
+        )
+    }
+
+    /// Returns a CSS stylesheet implementing element-hiding cosmetic rules for `page_url`,
+    /// or `None` when ad blocking is disabled, the URL is non-HTTP(S), or the site is allowlisted.
+    pub fn cosmetic_css_for_url(&self, page_url: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let lower = page_url.trim().to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return None;
+        }
+        if let Some(host) = extract_host(page_url)
+            && self.is_allowlisted(&host)
+        {
+            return None;
+        }
+
+        let resources = self.engine.url_cosmetic_resources(page_url);
+        let mut selectors: HashSet<String> = resources.hide_selectors;
+
+        if !resources.generichide {
+            let generic = self.engine.hidden_class_id_selectors(
+                COMMON_GENERIC_AD_CLASSES,
+                COMMON_GENERIC_AD_IDS,
+                &resources.exceptions,
+            );
+            for sel in generic {
+                selectors.insert(sel);
+            }
+        }
+
+        if selectors.is_empty() {
+            return None;
+        }
+
+        let mut sorted: Vec<String> = selectors.into_iter().filter(|s| !s.trim().is_empty()).collect();
+        sorted.sort();
+        if sorted.is_empty() {
+            return None;
+        }
+
+        let mut css = String::new();
+        for chunk in sorted.chunks(128) {
+            css.push_str(&chunk.join(","));
+            css.push_str("{display:none !important;}\n");
+        }
+        Some(css)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -291,6 +444,21 @@ fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+fn compute_filter_fingerprint(lists: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut total_len: usize = 0;
+    for list in lists {
+        total_len += list.len();
+        for &b in list.as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{CACHE_FORMAT_VERSION}:{total_len}:{hash:016x}")
+}
+
 fn is_tracking_param(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.starts_with("utm_") || EXACT_TRACKING_PARAMS.contains(&lower.as_str())
@@ -393,5 +561,117 @@ mod tests {
             None
         );
         assert_eq!(strip_tracking_params("data:text/html,hi"), None);
+    }
+
+    #[test]
+    fn serializes_and_deserializes_cached_engine_and_rebuilds_on_change() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxyn-adblock-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("easylist.txt"), "||ads.example.net^\n##.ad-banner\n").unwrap();
+        fs::write(tmp.join("easyprivacy.txt"), "||tracker.example.net^\n").unwrap();
+
+        let (eng1, stats1) =
+            AdblockEngine::from_bundled_and_override_cached(Some(&tmp), Some(&tmp));
+        assert!(!stats1.from_cache);
+        assert!(eng1.should_block(
+            "https://ads.example.net/a.js",
+            "https://news.example.org/",
+            "script"
+        ));
+
+        let (eng2, stats2) =
+            AdblockEngine::from_bundled_and_override_cached(Some(&tmp), Some(&tmp));
+        assert!(stats2.from_cache);
+        assert!(eng2.should_block(
+            "https://ads.example.net/a.js",
+            "https://news.example.org/",
+            "script"
+        ));
+
+        // Changing a filter list must invalidate the cache and rebuild.
+        fs::write(
+            tmp.join("easylist.txt"),
+            "||ads.example.net^\n||newads.example.net^\n",
+        )
+        .unwrap();
+        let (eng3, stats3) =
+            AdblockEngine::from_bundled_and_override_cached(Some(&tmp), Some(&tmp));
+        assert!(!stats3.from_cache);
+        assert!(eng3.should_block(
+            "https://newads.example.net/b.js",
+            "https://news.example.org/",
+            "script"
+        ));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cosmetic_filtering_hides_ad_selectors_and_respects_allowlist() {
+        let mut engine = AdblockEngine::from_filter_lists(&[
+            "##.ad-banner",
+            "news.example.org##.promo-slot:has(.sponsor-tag)",
+            "news.example.org###hero-ad",
+        ]);
+
+        let css = engine
+            .cosmetic_css_for_url("https://news.example.org/article")
+            .expect("expected cosmetic CSS");
+        assert!(css.contains(".ad-banner"));
+        assert!(css.contains(".promo-slot:has(.sponsor-tag)"));
+        assert!(css.contains("#hero-ad"));
+        assert!(css.contains("display:none !important"));
+
+        // Per-site allowlist disables cosmetic filtering for that site only.
+        engine.toggle_allowlist("news.example.org");
+        assert!(engine
+            .cosmetic_css_for_url("https://news.example.org/article")
+            .is_none());
+        assert!(engine
+            .cosmetic_css_for_url("https://other.example.org/")
+            .is_some());
+
+        // Global toggle disables cosmetic filtering everywhere.
+        engine.set_enabled(false);
+        assert!(engine
+            .cosmetic_css_for_url("https://other.example.org/")
+            .is_none());
+    }
+
+    #[test]
+    fn bundled_engine_cached_startup_metrics() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxyn-adblock-bundled-bench-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let (_, cold) = AdblockEngine::from_bundled_and_override_cached(None, Some(&tmp));
+        assert!(!cold.from_cache);
+
+        let (warm_engine, warm) = AdblockEngine::from_bundled_and_override_cached(None, Some(&tmp));
+        assert!(warm.from_cache);
+        assert!(warm_engine.should_block(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://www.theguardian.com/international",
+            "script",
+        ));
+
+        println!(
+            "adblock_startup_ms: cold_compile={}ms warm_cached={}ms",
+            cold.elapsed_ms, warm.elapsed_ms
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            warm.elapsed_ms < 100,
+            "expected cached adblock startup < 100 ms in release, got {} ms",
+            warm.elapsed_ms
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
