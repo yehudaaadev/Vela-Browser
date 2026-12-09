@@ -3,11 +3,12 @@
 Oxyn is a fast, ad-free, agent-ready desktop web browser written in Rust on top of
 the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-apps/cef-rs).
 
-Stage 2 adds built-in ad/tracker blocking (`oxyn-adblock`), URL tracking-parameter
-stripping, and idle tab sleeping (`oxyn-tabs`) on top of the Stage 1 Windows
-(`x86_64`) desktop shell (`oxyn-app`).
+Stage 3 adds a localhost-only Model Context Protocol (MCP) server (`oxyn-agent`)
+with token auth, DNS-rebinding/CORS protection, native Win32 confirmation dialogs,
+prompt-injection framing, a kill switch, and an append-only local audit log on top
+of the Stage 1–2 Windows (`x86_64`) desktop browser.
 
-## Current Features (Stage 1 + Stage 2)
+## Current Features (Stages 1–3)
 
 - **Native Win32 + CEF shell (`oxyn-app`)**: `RuntimeStyle::ALLOY` child browsers,
   Back/Forward/Reload, configurable search engine, offline `data:text/html` start
@@ -35,6 +36,23 @@ stripping, and idle tab sleeping (`oxyn-tabs`) on top of the Stage 1 Windows
   - Never sleeps the active tab, pinned tabs (`Pin` button / `Ctrl+Shift+P`, marked
     with `* `), or tabs with active `<audio>`/`<video>` playback (detected via a
     lightweight pre-sleep JS probe; WebAudio-only tabs can be protected with `Pin`).
+- **Local AI-agent MCP server (`oxyn-agent`)**:
+  - Uses the official Rust MCP SDK (`rmcp = "=3.12.1"`) over Streamable HTTP
+    (`POST http://127.0.0.1:43117/mcp`), bound strictly to `127.0.0.1` and **OFF
+    by default**.
+  - Tools: `tabs.list`, `tabs.open`, `tabs.close`, `tabs.switch`, `tabs.navigate`,
+    `page.snapshot` (compact CEF CDP `Accessibility.getFullAXTree` wrapped in
+    `<<<UNTRUSTED_PAGE_CONTENT>>>`), `page.click`, `page.type`, `page.scroll`,
+    and optional `page.screenshot` (behind `--agent-allow-screenshot`). No
+    arbitrary JS execution or cookie/password/storage access.
+  - Security: per-session 256-bit bearer token (copied via toolbar `Tok` button,
+    never logged), strict `Host`/`Origin` + `OPTIONS` preflight rejection, 64 KB
+    body limit, rate limiting, `[AI]` tab isolation (`Share` button to opt in
+    existing tabs), native Win32 `MessageBoxW` confirmation dialogs for new
+    domains / password / payment / checkout / download actions, instant Kill
+    Switch (`Kill AI` button or `Ctrl+Shift+K`), and local append-only audit log
+    (`%LOCALAPPDATA%\Oxyn\agent-audit.log`, viewable via `Log` button or
+    `--show-audit-log`). See [docs/agent-api.md](docs/agent-api.md).
 
 ## Workspace Layout
 
@@ -55,7 +73,7 @@ stripping, and idle tab sleeping (`oxyn-tabs`) on top of the Stage 1 Windows
     ├── oxyn-app/             # Win32 shell, tabs UI, address bar, CEF host
     ├── oxyn-adblock/         # adblock-rust engine, allowlist, param stripper
     ├── oxyn-tabs/            # Tab lifecycle manager and sleeping-tab state
-    └── oxyn-agent/           # Local agent API and permissions (stub for Stage 3)
+    └── oxyn-agent/           # Local MCP agent server, policy, security, audit log
 ```
 
 ## Prerequisites (Windows x86_64)
@@ -109,6 +127,11 @@ search_engine = "https://duckduckgo.com/?q={query}"
 sleep_timeout_secs = 600
 adblock_enabled = true
 allowlist = ["example.com"]
+agent_enabled = false
+agent_port = 43117
+agent_allow_screenshot = false
+agent_allowed_domains = ["example.org"]
+agent_denied_domains = []
 ```
 
 - **CLI flags**:
@@ -117,6 +140,10 @@ allowlist = ["example.com"]
   - `--sleep-timeout=<secs>`: override idle sleep timeout (`0` disables sleeping)
   - `--no-adblock`: disable ad/tracker blocking for this run
   - `--update-filters`: manually download latest EasyList and EasyPrivacy into `%LOCALAPPDATA%\Oxyn\filters\` and exit
+  - `--enable-agent`: start the localhost MCP agent server on launch (OFF by default)
+  - `--agent-port=<port>`: override localhost MCP port (default `43117`)
+  - `--agent-allow-screenshot`: enable the optional `page.screenshot` MCP tool
+  - `--show-audit-log`: print recent local agent audit log entries and exit
   - `--enable-direct-composition`: opt back into Windows DirectComposition (disabled by default to avoid GPU process breakpoint crashes on problematic display stacks)
 - **Keyboard shortcuts**:
   - `Ctrl+T`: Open new tab
@@ -125,7 +152,21 @@ allowlist = ["example.com"]
   - `F5`: Reload active tab
   - `Ctrl+Shift+A`: Toggle ad/tracker blocking allowlist for the current site
   - `Ctrl+Shift+P`: Toggle pin on the active tab (pinned tabs never sleep)
+  - `Ctrl+Shift+K`: Kill switch — immediately stop the agent server and revoke the session token
   - `Enter` (in address bar): Navigate to URL or run search query
+
+## Local MCP Agent Demo
+
+1. Start Oxyn (`cargo run -p oxyn-app`) and click **AI:OFF** in the toolbar (it changes to **Kill AI**), or launch with `--enable-agent`.
+2. Click **Tok** to copy the per-session bearer token to the clipboard.
+3. Connect any Streamable HTTP MCP client to `http://127.0.0.1:43117/mcp` with header `Authorization: Bearer <token>`, or test directly from PowerShell:
+   ```powershell
+   $token = (Get-Clipboard -Raw).Trim()
+   $h = @{ Authorization = "Bearer $token"; Accept = "application/json, text/event-stream" }
+   Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:43117/mcp" -Headers $h -ContentType "application/json" `
+     -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+   ```
+4. Call `tabs.open` (unapproved domains prompt a native Windows confirmation dialog), `page.snapshot`, `page.click`, and `page.type`. Click **Log** to inspect the local audit log, or press `Ctrl+Shift+K` / click **Kill AI** to stop the server and revoke the token immediately.
 
 ## Memory Comparison (10 Tabs)
 
