@@ -1,0 +1,174 @@
+use std::env;
+
+pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q={query}";
+
+/// Offline start page using a data URI so startup performs zero network calls.
+pub const START_PAGE_URL: &str = "data:text/html;charset=utf-8,%3C!DOCTYPE%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3EOxyn%3C%2Ftitle%3E%3Cstyle%3Ebody%7Bfont-family%3A'Segoe%20UI'%2Csans-serif%3Bbackground%3A%23111418%3Bcolor%3A%23e6edf3%3Bdisplay%3Aflex%3Balign-items%3Acenter%3Bjustify-content%3Acenter%3Bheight%3A100vh%3Bmargin%3A0%3B%7D.box%7Bmax-width%3A520px%3Bpadding%3A32px%3Bborder%3A1px%20solid%20%232b313a%3Bborder-radius%3A10px%3Bbackground%3A%23181c22%3B%7Dh1%7Bmargin%3A0%200%208px%3Bfont-size%3A26px%3B%7Dp%7Bmargin%3A6px%200%3Bcolor%3A%239da7b3%3Bline-height%3A1.5%3B%7Dcode%7Bbackground%3A%2322272f%3Bpadding%3A2px%206px%3Bborder-radius%3A4px%3Bcolor%3A%23e6edf3%3B%7D%3C%2Fstyle%3E%3C%2Fhead%3E%3Cbody%3E%3Cdiv%20class%3D%22box%22%3E%3Ch1%3EOxyn%3C%2Fh1%3E%3Cp%3EStage%201%20browser%20shell.%20Enter%20a%20URL%20or%20search%20query%20in%20the%20address%20bar%20above.%3C%2Fp%3E%3Cp%3EShortcuts%3A%20%3Ccode%3ECtrl%2BT%3C%2Fcode%3E%20new%20tab%2C%20%3Ccode%3ECtrl%2BW%3C%2Fcode%3E%20close%20tab%2C%20%3Ccode%3ECtrl%2BL%3C%2Fcode%3E%20focus%20address%20bar%2C%20%3Ccode%3EF5%3C%2Fcode%3E%20reload.%3C%2Fp%3E%3C%2Fdiv%3E%3C%2Fbody%3E%3C%2Fhtml%3E";
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub search_engine_template: String,
+    pub start_url: String,
+}
+
+impl AppConfig {
+    pub fn from_env_and_args() -> Self {
+        let mut search_engine_template = env::var("OXYN_SEARCH_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_SEARCH_TEMPLATE.to_string());
+        let mut start_url = START_PAGE_URL.to_string();
+
+        let mut args = env::args().skip(1);
+        while let Some(arg) = args.next() {
+            if let Some(val) = arg.strip_prefix("--search-engine=") {
+                if !val.trim().is_empty() {
+                    search_engine_template = val.trim().to_string();
+                }
+            } else if arg == "--search-engine" {
+                if let Some(val) = args.next()
+                    && !val.trim().is_empty()
+                {
+                    search_engine_template = val.trim().to_string();
+                }
+            } else if let Some(val) = arg.strip_prefix("--url=") {
+                if !val.trim().is_empty() {
+                    start_url = resolve_address_input(val, &search_engine_template);
+                }
+            } else if arg == "--url"
+                && let Some(val) = args.next()
+                && !val.trim().is_empty()
+            {
+                start_url = resolve_address_input(&val, &search_engine_template);
+            }
+        }
+
+        Self {
+            search_engine_template,
+            start_url,
+        }
+    }
+}
+
+/// Resolves raw address-bar text into a navigable URL.
+///
+/// Explicit schemes (`http://`, `https://`, `about:`, `file://`, `data:`) are
+/// preserved. Bare hostnames, `localhost`, and IPv4 addresses receive an
+/// inferred scheme; everything else is formatted using `search_template`.
+pub fn resolve_address_input(input: &str, search_template: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return START_PAGE_URL.to_string();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("about:")
+        || lower.starts_with("file://")
+        || lower.starts_with("data:")
+    {
+        return trimmed.to_string();
+    }
+
+    if !trimmed.chars().any(char::is_whitespace) {
+        let host_part = trimmed.split('/').next().unwrap_or(trimmed);
+        let host_only = host_part.split(':').next().unwrap_or(host_part);
+        let is_localhost = host_only.eq_ignore_ascii_case("localhost");
+        let is_ipv4 = host_only.split('.').count() == 4
+            && host_only.split('.').all(|oct| oct.parse::<u8>().is_ok());
+
+        if is_localhost || is_ipv4 {
+            return format!("http://{trimmed}");
+        }
+
+        if host_only.contains('.') && !host_only.starts_with('.') && !host_only.ends_with('.') {
+            return format!("https://{trimmed}");
+        }
+    }
+
+    let encoded = percent_encode_query(trimmed);
+    if search_template.contains("{query}") {
+        search_template.replace("{query}", &encoded)
+    } else {
+        format!("{search_template}{encoded}")
+    }
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => {
+                out.push('%');
+                out.push(hex_digit(byte >> 4));
+                out.push(hex_digit(byte & 0x0F));
+            }
+        }
+    }
+    out
+}
+
+fn hex_digit(nibble: u8) -> char {
+    match nibble {
+        0..=9 => (b'0' + nibble) as char,
+        _ => (b'A' + (nibble - 10)) as char,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_explicit_urls() {
+        assert_eq!(
+            resolve_address_input("  https://example.com/path?a=1 ", DEFAULT_SEARCH_TEMPLATE),
+            "https://example.com/path?a=1"
+        );
+        assert_eq!(
+            resolve_address_input("about:blank", DEFAULT_SEARCH_TEMPLATE),
+            "about:blank"
+        );
+    }
+
+    #[test]
+    fn upgrades_bare_domains_and_localhost() {
+        assert_eq!(
+            resolve_address_input("example.org/docs", DEFAULT_SEARCH_TEMPLATE),
+            "https://example.org/docs"
+        );
+        assert_eq!(
+            resolve_address_input("localhost:8080/api", DEFAULT_SEARCH_TEMPLATE),
+            "http://localhost:8080/api"
+        );
+        assert_eq!(
+            resolve_address_input("127.0.0.1:3000", DEFAULT_SEARCH_TEMPLATE),
+            "http://127.0.0.1:3000"
+        );
+    }
+
+    #[test]
+    fn formats_search_queries_with_custom_engine() {
+        assert_eq!(
+            resolve_address_input("rust cef browser", DEFAULT_SEARCH_TEMPLATE),
+            "https://duckduckgo.com/?q=rust+cef+browser"
+        );
+        assert_eq!(
+            resolve_address_input("c++ & rust", "https://kagi.com/search?q={query}"),
+            "https://kagi.com/search?q=c%2B%2B+%26+rust"
+        );
+    }
+
+    #[test]
+    fn empty_input_returns_start_page() {
+        assert_eq!(
+            resolve_address_input("   ", DEFAULT_SEARCH_TEMPLATE),
+            START_PAGE_URL
+        );
+    }
+}

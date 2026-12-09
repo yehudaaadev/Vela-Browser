@@ -1,0 +1,662 @@
+use std::{cell::Cell, ptr};
+
+use cef::Rect;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{
+        COLOR_BTNFACE, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
+        DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_NORMAL, HBRUSH, OUT_DEFAULT_PRECIS,
+    },
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        Controls::EM_SETSEL,
+        Input::KeyboardAndMouse::{
+            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_L,
+            VK_RETURN, VK_T, VK_W,
+        },
+        WindowsAndMessaging::{
+            BN_CLICKED, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW,
+            DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, LoadCursorW, MoveWindow,
+            RegisterClassExW, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
+            ShowWindow, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_KEYDOWN,
+            WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
+            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+        },
+    },
+};
+
+use crate::tabs::{self, TabId, TabStripWidgets};
+
+const TAB_BAR_HEIGHT: i32 = 32;
+const NAV_BAR_HEIGHT: i32 = 36;
+pub const CHROME_HEIGHT: i32 = TAB_BAR_HEIGHT + NAV_BAR_HEIGHT;
+
+const ID_BTN_BACK: u16 = 1001;
+const ID_BTN_FORWARD: u16 = 1002;
+const ID_BTN_RELOAD: u16 = 1003;
+const ID_ADDR_BAR: u16 = 1004;
+const ID_BTN_NEW_TAB: u16 = 1005;
+
+const ID_TAB_SELECT_BASE: u16 = 2000;
+const ID_TAB_CLOSE_BASE: u16 = 3000;
+const TAB_ID_STRIDE: u16 = 1000;
+
+thread_local! {
+    static ORIG_EDIT_WNDPROC: Cell<Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>> = const { Cell::new(None) };
+}
+
+pub fn create_main_window() {
+    let class_name = to_wide("OxynMainWindow");
+    let window_title = to_wide("Oxyn");
+    let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
+
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: windows_sys::Win32::UI::WindowsAndMessaging::CS_HREDRAW
+            | windows_sys::Win32::UI::WindowsAndMessaging::CS_VREDRAW,
+        lpfnWndProc: Some(main_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: ptr::null_mut(),
+        hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
+        hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
+        lpszMenuName: ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: ptr::null_mut(),
+    };
+
+    unsafe {
+        RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            window_title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1200,
+            800,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        );
+        tabs::with_state_mut(|s| {
+            s.main_hwnd = hwnd;
+        });
+        ShowWindow(hwnd, SW_SHOW);
+    }
+
+    layout_chrome_and_browser();
+    sync_chrome_ui();
+}
+
+pub fn destroy_main_window(hwnd: HWND) {
+    if !hwnd.is_null() {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
+pub fn browser_bounds(main_hwnd: HWND) -> Rect {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1200,
+        bottom: 800,
+    };
+    if !main_hwnd.is_null() {
+        unsafe {
+            GetClientRect(main_hwnd, &mut rc);
+        }
+    }
+    Rect {
+        x: 0,
+        y: CHROME_HEIGHT,
+        width: (rc.right - rc.left).max(1),
+        height: (rc.bottom - rc.top - CHROME_HEIGHT).max(1),
+    }
+}
+
+pub fn set_child_visible(child_hwnd: HWND, visible: bool) {
+    if child_hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(child_hwnd, if visible { SW_SHOW } else { SW_HIDE });
+    }
+}
+
+pub fn resize_and_show_child(main_hwnd: HWND, child_hwnd: HWND) {
+    if main_hwnd.is_null() || child_hwnd.is_null() {
+        return;
+    }
+    let bounds = browser_bounds(main_hwnd);
+    unsafe {
+        MoveWindow(child_hwnd, bounds.x, bounds.y, bounds.width, bounds.height, 1);
+        ShowWindow(child_hwnd, SW_SHOW);
+    }
+}
+
+pub fn sync_chrome_ui() {
+    sync_tab_bar();
+    sync_address_bar(true);
+    sync_nav_buttons();
+}
+
+pub fn sync_address_bar(force: bool) {
+    let (addr_hwnd, main_hwnd, url, title) = tabs::with_state(|s| {
+        let active = s.active_tab.and_then(|id| s.tabs.iter().find(|t| t.id == id));
+        let url = active.map(|t| t.url.clone()).unwrap_or_default();
+        let title = active.map(|t| t.title.clone()).unwrap_or_default();
+        (s.toolbar.address, s.main_hwnd, url, title)
+    });
+
+    if !addr_hwnd.is_null() && (force || unsafe { GetFocus() != addr_hwnd }) {
+        let wide = to_wide(&url);
+        unsafe {
+            SetWindowTextW(addr_hwnd, wide.as_ptr());
+        }
+    }
+
+    if !main_hwnd.is_null() {
+        let win_title = if title.is_empty() {
+            "Oxyn".to_string()
+        } else {
+            format!("{title} - Oxyn")
+        };
+        let wide = to_wide(&win_title);
+        unsafe {
+            SetWindowTextW(main_hwnd, wide.as_ptr());
+        }
+    }
+}
+
+pub fn sync_nav_buttons() {
+    let (back_hwnd, fwd_hwnd, reload_hwnd, can_back, can_fwd, is_loading) = tabs::with_state(|s| {
+        let active = s.active_tab.and_then(|id| s.tabs.iter().find(|t| t.id == id));
+        let (b, f, l) = active
+            .map(|t| (t.can_go_back, t.can_go_forward, t.is_loading))
+            .unwrap_or((false, false, false));
+        (s.toolbar.back, s.toolbar.forward, s.toolbar.reload, b, f, l)
+    });
+
+    unsafe {
+        if !back_hwnd.is_null() {
+            EnableWindow(back_hwnd, i32::from(can_back));
+        }
+        if !fwd_hwnd.is_null() {
+            EnableWindow(fwd_hwnd, i32::from(can_fwd));
+        }
+        if !reload_hwnd.is_null() {
+            let label = to_wide(if is_loading { "X" } else { "R" });
+            SetWindowTextW(reload_hwnd, label.as_ptr());
+        }
+    }
+}
+
+pub fn sync_tab_bar() {
+    let (main_hwnd, font, old_widgets, tabs_snapshot, active_tab, new_tab_btn) =
+        tabs::with_state_mut(|s| {
+            let old = std::mem::take(&mut s.tab_widgets);
+            let snapshot: Vec<(TabId, String)> =
+                s.tabs.iter().map(|t| (t.id, t.title.clone())).collect();
+            (
+                s.main_hwnd,
+                s.toolbar.font,
+                old,
+                snapshot,
+                s.active_tab,
+                s.toolbar.new_tab,
+            )
+        });
+
+    for widget in old_widgets {
+        unsafe {
+            if !widget.select_btn.is_null() {
+                DestroyWindow(widget.select_btn);
+            }
+            if !widget.close_btn.is_null() {
+                DestroyWindow(widget.close_btn);
+            }
+        }
+    }
+
+    if main_hwnd.is_null() {
+        return;
+    }
+
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1200,
+        bottom: 800,
+    };
+    unsafe {
+        GetClientRect(main_hwnd, &mut rc);
+    }
+    let width = (rc.right - rc.left).max(200);
+    let new_btn_w = 32;
+    let close_w = 24;
+    let margin = 4;
+    let max_tabs_width = (width - new_btn_w - margin * 2).max(100);
+    let count = tabs_snapshot.len().max(1) as i32;
+    let tab_slot_w = (max_tabs_width / count).clamp(80, 200);
+
+    let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
+    let btn_class = to_wide("BUTTON");
+    let mut new_widgets = Vec::with_capacity(tabs_snapshot.len());
+    let mut x = margin;
+
+    for (idx, (tab_id, title)) in tabs_snapshot.iter().enumerate() {
+        if idx as u16 >= TAB_ID_STRIDE {
+            break;
+        }
+        let is_active = active_tab == Some(*tab_id);
+        let select_w = (tab_slot_w - close_w - 2).max(40);
+        let label = format_tab_label(title, is_active);
+        let label_w = to_wide(&label);
+        let close_w_str = to_wide("x");
+
+        let select_id = (ID_TAB_SELECT_BASE + idx as u16) as usize as HMENU;
+        let close_id = (ID_TAB_CLOSE_BASE + idx as u16) as usize as HMENU;
+
+        let select_btn = unsafe {
+            CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                label_w.as_ptr(),
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                x,
+                4,
+                select_w,
+                TAB_BAR_HEIGHT - 8,
+                main_hwnd,
+                select_id,
+                hinstance,
+                ptr::null(),
+            )
+        };
+        let close_btn = unsafe {
+            CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                close_w_str.as_ptr(),
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                x + select_w,
+                4,
+                close_w,
+                TAB_BAR_HEIGHT - 8,
+                main_hwnd,
+                close_id,
+                hinstance,
+                ptr::null(),
+            )
+        };
+
+        unsafe {
+            if font != 0 {
+                SendMessageW(select_btn, WM_SETFONT, font as WPARAM, 1);
+                SendMessageW(close_btn, WM_SETFONT, font as WPARAM, 1);
+            }
+        }
+
+        new_widgets.push(TabStripWidgets {
+            id: *tab_id,
+            select_btn,
+            close_btn,
+        });
+        x += tab_slot_w + 2;
+    }
+
+    if !new_tab_btn.is_null() {
+        unsafe {
+            MoveWindow(
+                new_tab_btn,
+                x.min(width - new_btn_w - margin),
+                4,
+                new_btn_w,
+                TAB_BAR_HEIGHT - 8,
+                1,
+            );
+        }
+    }
+
+    tabs::with_state_mut(|s| {
+        s.tab_widgets = new_widgets;
+    });
+}
+
+fn format_tab_label(title: &str, is_active: bool) -> String {
+    let trimmed = title.trim();
+    let base = if trimmed.is_empty() { "New Tab" } else { trimmed };
+    let truncated: String = base.chars().take(20).collect();
+    if is_active {
+        format!("[{truncated}]")
+    } else {
+        truncated
+    }
+}
+
+fn layout_chrome_and_browser() {
+    let (main_hwnd, back, forward, reload, address, active_child) = tabs::with_state(|s| {
+        let child = s
+            .active_tab
+            .and_then(|id| s.tabs.iter().find(|t| t.id == id))
+            .and_then(|t| t.hwnd);
+        (
+            s.main_hwnd,
+            s.toolbar.back,
+            s.toolbar.forward,
+            s.toolbar.reload,
+            s.toolbar.address,
+            child,
+        )
+    });
+
+    if main_hwnd.is_null() {
+        return;
+    }
+
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1200,
+        bottom: 800,
+    };
+    unsafe {
+        GetClientRect(main_hwnd, &mut rc);
+    }
+    let width = (rc.right - rc.left).max(200);
+    let height = (rc.bottom - rc.top).max(CHROME_HEIGHT + 1);
+
+    let nav_y = TAB_BAR_HEIGHT + 4;
+    let nav_h = NAV_BAR_HEIGHT - 8;
+    let btn_w = 32;
+    let gap = 4;
+    let mut x = 6;
+
+    unsafe {
+        if !back.is_null() {
+            MoveWindow(back, x, nav_y, btn_w, nav_h, 1);
+        }
+        x += btn_w + gap;
+        if !forward.is_null() {
+            MoveWindow(forward, x, nav_y, btn_w, nav_h, 1);
+        }
+        x += btn_w + gap;
+        if !reload.is_null() {
+            MoveWindow(reload, x, nav_y, btn_w, nav_h, 1);
+        }
+        x += btn_w + gap + 2;
+        if !address.is_null() {
+            MoveWindow(address, x, nav_y, (width - x - 8).max(80), nav_h, 1);
+        }
+        if let Some(child) = active_child
+            && !child.is_null()
+        {
+            MoveWindow(child, 0, CHROME_HEIGHT, width, height - CHROME_HEIGHT, 1);
+        }
+    }
+}
+
+unsafe extern "system" fn main_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            create_toolbar_controls(hwnd);
+            0
+        }
+        WM_SIZE => {
+            layout_chrome_and_browser();
+            sync_tab_bar();
+            0
+        }
+        WM_COMMAND => {
+            let cmd_id = (wparam & 0xFFFF) as u16;
+            let notify_code = ((wparam >> 16) & 0xFFFF) as u32;
+            if notify_code == BN_CLICKED {
+                match cmd_id {
+                    ID_BTN_BACK => tabs::go_back_active(),
+                    ID_BTN_FORWARD => tabs::go_forward_active(),
+                    ID_BTN_RELOAD => tabs::reload_active(),
+                    ID_BTN_NEW_TAB => tabs::open_new_tab(None),
+                    id if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&id) => {
+                        let idx = (id - ID_TAB_SELECT_BASE) as usize;
+                        let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
+                        if let Some(tab_id) = target {
+                            tabs::switch_to_tab(tab_id);
+                        }
+                    }
+                    id if (ID_TAB_CLOSE_BASE..ID_TAB_CLOSE_BASE + TAB_ID_STRIDE).contains(&id) => {
+                        let idx = (id - ID_TAB_CLOSE_BASE) as usize;
+                        let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
+                        if let Some(tab_id) = target {
+                            tabs::close_tab(tab_id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            if handle_shortcut(wparam) {
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CLOSE => {
+            if tabs::request_close_all() {
+                unsafe { DestroyWindow(hwnd) };
+                cef::quit_message_loop();
+            }
+            0
+        }
+        WM_DESTROY => {
+            let font = tabs::with_state_mut(|s| {
+                s.main_hwnd = ptr::null_mut();
+                let f = s.toolbar.font;
+                s.toolbar.font = 0;
+                f
+            });
+            if font != 0 {
+                unsafe {
+                    DeleteObject(font as _);
+                }
+            }
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn create_toolbar_controls(parent: HWND) {
+    let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
+    let btn_class = to_wide("BUTTON");
+    let edit_class = to_wide("EDIT");
+    let font_face = to_wide("Segoe UI");
+
+    let font = unsafe {
+        CreateFontW(
+            -14,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
+            font_face.as_ptr(),
+        )
+    };
+
+    let create_btn = |text: &str, id: u16| -> HWND {
+        let label = to_wide(text);
+        let btn = unsafe {
+            CreateWindowExW(
+                0,
+                btn_class.as_ptr(),
+                label.as_ptr(),
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                0,
+                0,
+                32,
+                28,
+                parent,
+                id as usize as HMENU,
+                hinstance,
+                ptr::null(),
+            )
+        };
+        if !font.is_null() {
+            unsafe {
+                SendMessageW(btn, WM_SETFONT, font as WPARAM, 1);
+            }
+        }
+        btn
+    };
+
+    let back = create_btn("<", ID_BTN_BACK);
+    let forward = create_btn(">", ID_BTN_FORWARD);
+    let reload = create_btn("R", ID_BTN_RELOAD);
+    let new_tab = create_btn("+", ID_BTN_NEW_TAB);
+
+    let empty = to_wide("");
+    let address = unsafe {
+        CreateWindowExW(
+            0,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            400,
+            28,
+            parent,
+            ID_ADDR_BAR as usize as HMENU,
+            hinstance,
+            ptr::null(),
+        )
+    };
+
+    unsafe {
+        if !font.is_null() {
+            SendMessageW(address, WM_SETFONT, font as WPARAM, 1);
+        }
+        let prev = SetWindowLongPtrW(
+            address,
+            GWLP_WNDPROC,
+            address_edit_proc as *const () as usize as isize,
+        );
+        let prev_proc: WNDPROC = std::mem::transmute(prev);
+        ORIG_EDIT_WNDPROC.with(|cell| cell.set(prev_proc));
+    }
+
+    tabs::with_state_mut(|s| {
+        s.toolbar.back = back;
+        s.toolbar.forward = forward;
+        s.toolbar.reload = reload;
+        s.toolbar.address = address;
+        s.toolbar.new_tab = new_tab;
+        s.toolbar.font = font as isize;
+    });
+}
+
+unsafe extern "system" fn address_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_KEYDOWN {
+        let vk = (wparam & 0xFFFF) as u16;
+        if vk == VK_RETURN {
+            let text = read_window_text(hwnd);
+            tabs::navigate_active_tab(&text);
+            sync_address_bar(true);
+            return 0;
+        }
+        if vk == VK_A && is_ctrl_pressed() {
+            unsafe {
+                SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            }
+            return 0;
+        }
+        if handle_shortcut(wparam) {
+            return 0;
+        }
+    } else if msg == WM_CHAR && (wparam & 0xFFFF) as u16 == VK_RETURN {
+        // Suppress the default edit-control beep on Enter.
+        return 0;
+    }
+
+    let orig = ORIG_EDIT_WNDPROC.with(|cell| cell.get());
+    unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+}
+
+fn handle_shortcut(wparam: WPARAM) -> bool {
+    let vk = (wparam & 0xFFFF) as u16;
+    if vk == VK_F5 {
+        tabs::reload_active();
+        return true;
+    }
+    if !is_ctrl_pressed() {
+        return false;
+    }
+    match vk {
+        VK_T => {
+            tabs::open_new_tab(None);
+            true
+        }
+        VK_W => {
+            tabs::close_active_tab();
+            true
+        }
+        VK_L => {
+            focus_address_bar();
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn focus_address_bar() {
+    let addr = tabs::with_state(|s| s.toolbar.address);
+    if !addr.is_null() {
+        unsafe {
+            SetFocus(addr);
+            SendMessageW(addr, EM_SETSEL, 0, -1);
+        }
+    }
+}
+
+fn is_ctrl_pressed() -> bool {
+    unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 }
+}
+
+fn read_window_text(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len + 1) as usize];
+    let copied = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..copied.max(0) as usize])
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
