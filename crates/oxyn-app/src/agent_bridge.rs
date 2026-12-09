@@ -181,24 +181,75 @@ impl BrowserBridge for OxynBrowserBridge {
 
     fn click_element(&self, tab_id: u32, element_id: &str) -> Result<String, String> {
         let elem_id = element_id.to_string();
-        let (elem_ref, _) = run_on_ui(UI_TIMEOUT, move || {
+        let (elem_ref, before_url) = run_on_ui(UI_TIMEOUT, move || {
             tabs::resolve_snapshot_element(TabId(tab_id), &elem_id)
         })??;
+        let before_title = run_on_ui(UI_TIMEOUT, move || tabs::get_agent_tab_meta(TabId(tab_id)))
+            .ok()
+            .and_then(Result::ok)
+            .map(|(_, t)| t)
+            .unwrap_or_default();
 
         let _ = cdp_call(
             tab_id,
             "DOM.scrollIntoViewIfNeeded",
             json!({ "backendNodeId": elem_ref.backend_node_id }),
         );
+        std::thread::sleep(Duration::from_millis(40));
 
         let box_res = cdp_call(
             tab_id,
             "DOM.getBoxModel",
             json!({ "backendNodeId": elem_ref.backend_node_id }),
         )?;
-        let (x, y) = extract_box_center(&box_res)
-            .ok_or_else(|| format!("Element '{element_id}' has no visible bounding box"))?;
+        let metrics_res = cdp_call(tab_id, "Page.getLayoutMetrics", json!({})).ok();
+        let viewport = metrics_res.as_ref().and_then(extract_viewport_size);
+        let (x, y) = extract_validated_box_center(&box_res, viewport, element_id)?;
 
+        // Verify the target center point is not covered by another element.
+        let hit_res = cdp_call(
+            tab_id,
+            "DOM.getNodeForLocation",
+            json!({
+                "x": x.round() as i64,
+                "y": y.round() as i64,
+                "includeUserAgentShadowDOM": true,
+                "ignorePointerEventsNone": true
+            }),
+        );
+        if let Ok(hit) = hit_res
+            && let Some(hit_backend_id) = hit.get("backendNodeId").and_then(Value::as_i64)
+            && hit_backend_id != elem_ref.backend_node_id
+        {
+            let doc = cdp_call(
+                tab_id,
+                "DOM.getDocument",
+                json!({ "depth": -1, "pierce": true }),
+            )
+            .ok();
+            let covered = doc
+                .as_ref()
+                .and_then(|d| d.get("root"))
+                .is_none_or(|root| {
+                    !is_node_or_descendant(root, elem_ref.backend_node_id, hit_backend_id)
+                });
+            if covered {
+                return Err(format!(
+                    "Refusing to click '{element_id}': center ({x:.0}, {y:.0}) is covered by another element (hit backendNodeId={hit_backend_id}, target={})",
+                    elem_ref.backend_node_id
+                ));
+            }
+        }
+
+        let _ = cdp_call(
+            tab_id,
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseMoved",
+                "x": x,
+                "y": y
+            }),
+        );
         cdp_call(
             tab_id,
             "Input.dispatchMouseEvent",
@@ -222,9 +273,32 @@ impl BrowserBridge for OxynBrowserBridge {
             }),
         )?;
 
+        let mut after_url = before_url.clone();
+        let mut after_title = before_title.clone();
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Ok(Ok((u, t))) =
+                run_on_ui(UI_TIMEOUT, move || tabs::get_agent_tab_meta(TabId(tab_id)))
+            {
+                after_url = u;
+                after_title = t;
+                if after_url != before_url || after_title != before_title {
+                    break;
+                }
+            }
+        }
+
+        let outcome = if after_url != before_url {
+            format!("navigated from {before_url} to {after_url}")
+        } else if after_title != before_title {
+            format!("page title changed to \"{after_title}\"")
+        } else {
+            "no observable navigation or URL change".to_string()
+        };
+
         Ok(format!(
-            "Clicked {} ({}: \"{}\") at ({:.0}, {:.0})",
-            element_id, elem_ref.role, elem_ref.name, x, y
+            "Clicked {} ({}: \"{}\") at ({:.0}, {:.0}); {}",
+            element_id, elem_ref.role, elem_ref.name, x, y, outcome
         ))
     }
 
@@ -338,28 +412,177 @@ fn parse_cdp_attributes(attrs: Option<&Value>) -> std::collections::HashMap<Stri
     map
 }
 
-fn extract_box_center(box_res: &Value) -> Option<(f64, f64)> {
-    let quad = box_res
-        .get("model")?
-        .get("content")
-        .or_else(|| box_res.get("model")?.get("border"))?
-        .as_array()?;
-    if quad.len() < 8 {
-        return None;
+fn extract_viewport_size(metrics: &Value) -> Option<(f64, f64)> {
+    let vp = metrics
+        .get("cssVisualViewport")
+        .or_else(|| metrics.get("visualViewport"))
+        .or_else(|| metrics.get("cssLayoutViewport"))
+        .or_else(|| metrics.get("layoutViewport"))?;
+    let w = vp.get("clientWidth").and_then(Value::as_f64)?;
+    let h = vp.get("clientHeight").and_then(Value::as_f64)?;
+    if w > 0.0 && h > 0.0 {
+        Some((w, h))
+    } else {
+        None
     }
+}
+
+fn extract_validated_box_center(
+    box_res: &Value,
+    viewport: Option<(f64, f64)>,
+    element_id: &str,
+) -> Result<(f64, f64), String> {
+    let model = box_res
+        .get("model")
+        .ok_or_else(|| format!("Element '{element_id}' has no layout box model"))?;
+    let quad = model
+        .get("border")
+        .or_else(|| model.get("content"))
+        .and_then(Value::as_array)
+        .filter(|q| q.len() >= 8)
+        .ok_or_else(|| format!("Element '{element_id}' has no visible bounding box"))?;
+
     let xs = [
-        quad[0].as_f64()?,
-        quad[2].as_f64()?,
-        quad[4].as_f64()?,
-        quad[6].as_f64()?,
+        quad[0].as_f64().unwrap_or(f64::NAN),
+        quad[2].as_f64().unwrap_or(f64::NAN),
+        quad[4].as_f64().unwrap_or(f64::NAN),
+        quad[6].as_f64().unwrap_or(f64::NAN),
     ];
     let ys = [
-        quad[1].as_f64()?,
-        quad[3].as_f64()?,
-        quad[5].as_f64()?,
-        quad[7].as_f64()?,
+        quad[1].as_f64().unwrap_or(f64::NAN),
+        quad[3].as_f64().unwrap_or(f64::NAN),
+        quad[5].as_f64().unwrap_or(f64::NAN),
+        quad[7].as_f64().unwrap_or(f64::NAN),
     ];
-    let cx = xs.iter().sum::<f64>() / 4.0;
-    let cy = ys.iter().sum::<f64>() / 4.0;
-    Some((cx, cy))
+    if xs.iter().chain(ys.iter()).any(|v| !v.is_finite()) {
+        return Err(format!(
+            "Element '{element_id}' has non-finite bounding box coordinates"
+        ));
+    }
+
+    let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let width = max_x - min_x;
+    let height = max_y - min_y;
+    if width < 1.0 || height < 1.0 {
+        return Err(format!(
+            "Refusing to click '{element_id}': bounding box is zero-sized ({width:.1}x{height:.1})"
+        ));
+    }
+
+    let cx = (min_x + max_x) / 2.0;
+    let cy = (min_y + max_y) / 2.0;
+    if cx < 0.0 || cy < 0.0 {
+        return Err(format!(
+            "Refusing to click '{element_id}': center ({cx:.0}, {cy:.0}) is off-screen"
+        ));
+    }
+    if let Some((vw, vh)) = viewport
+        && (cx >= vw || cy >= vh)
+    {
+        return Err(format!(
+            "Refusing to click '{element_id}': center ({cx:.0}, {cy:.0}) is outside viewport ({vw:.0}x{vh:.0})"
+        ));
+    }
+
+    Ok((cx, cy))
+}
+
+fn is_node_or_descendant(node: &Value, ancestor_backend_id: i64, target_backend_id: i64) -> bool {
+    fn contains_id(node: &Value, target_id: i64) -> bool {
+        if node.get("backendNodeId").and_then(Value::as_i64) == Some(target_id) {
+            return true;
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children {
+                if contains_id(child, target_id) {
+                    return true;
+                }
+            }
+        }
+        if let Some(content_doc) = node.get("contentDocument")
+            && contains_id(content_doc, target_id)
+        {
+            return true;
+        }
+        if let Some(shadows) = node.get("shadowRoots").and_then(Value::as_array) {
+            for s in shadows {
+                if contains_id(s, target_id) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    if node.get("backendNodeId").and_then(Value::as_i64) == Some(ancestor_backend_id) {
+        return contains_id(node, target_backend_id);
+    }
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            if is_node_or_descendant(child, ancestor_backend_id, target_backend_id) {
+                return true;
+            }
+        }
+    }
+    if let Some(content_doc) = node.get("contentDocument")
+        && is_node_or_descendant(content_doc, ancestor_backend_id, target_backend_id)
+    {
+        return true;
+    }
+    if let Some(shadows) = node.get("shadowRoots").and_then(Value::as_array) {
+        for s in shadows {
+            if is_node_or_descendant(s, ancestor_backend_id, target_backend_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zero_sized_and_offscreen_boxes_and_accepts_visible_box() {
+        let zero = json!({ "model": { "border": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] } });
+        assert!(extract_validated_box_center(&zero, Some((1280.0, 720.0)), "e1").is_err());
+
+        let offscreen =
+            json!({ "model": { "border": [10.0, 900.0, 110.0, 900.0, 110.0, 930.0, 10.0, 930.0] } });
+        assert!(extract_validated_box_center(&offscreen, Some((1280.0, 720.0)), "e2").is_err());
+
+        let negative =
+            json!({ "model": { "border": [-50.0, 10.0, -10.0, 10.0, -10.0, 30.0, -50.0, 30.0] } });
+        assert!(extract_validated_box_center(&negative, Some((1280.0, 720.0)), "e3").is_err());
+
+        let visible =
+            json!({ "model": { "border": [100.0, 200.0, 200.0, 200.0, 200.0, 240.0, 100.0, 240.0] } });
+        assert_eq!(
+            extract_validated_box_center(&visible, Some((1280.0, 720.0)), "e4").unwrap(),
+            (150.0, 220.0)
+        );
+    }
+
+    #[test]
+    fn detects_covered_vs_descendant_hit_nodes() {
+        let doc = json!({
+            "backendNodeId": 1,
+            "children": [
+                {
+                    "backendNodeId": 10,
+                    "children": [
+                        { "backendNodeId": 11 }
+                    ]
+                },
+                { "backendNodeId": 99 }
+            ]
+        });
+        assert!(is_node_or_descendant(&doc, 10, 10));
+        assert!(is_node_or_descendant(&doc, 10, 11));
+        assert!(!is_node_or_descendant(&doc, 10, 99));
+    }
 }
