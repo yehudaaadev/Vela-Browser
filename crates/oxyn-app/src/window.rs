@@ -387,6 +387,10 @@ unsafe extern "system" fn confirm_dialog_wndproc(
     match msg {
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as u16;
+            let notify = ((wparam >> 16) & 0xFFFF) as u32;
+            if notify != BN_CLICKED {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
             let decision = match id {
                 ID_CONFIRM_ALLOW_ONCE => Some(ConfirmDecision::AllowOnce),
                 ID_CONFIRM_ALWAYS_ALLOW => Some(ConfirmDecision::AlwaysAllowDomain),
