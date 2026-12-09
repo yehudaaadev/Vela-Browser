@@ -27,6 +27,13 @@ pub struct ElementMetadata {
     pub can_submit_form: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmDecision {
+    AllowOnce,
+    AlwaysAllowDomain,
+    Deny,
+}
+
 /// Host browser operations implemented by `oxyn-app` via CEF `post_task(ThreadId::UI, ...)`
 /// and `std::sync::mpsc::sync_channel(1)` so `BrowserState` stays strictly single-threaded.
 pub trait BrowserBridge: Send + Sync + 'static {
@@ -43,8 +50,9 @@ pub trait BrowserBridge: Send + Sync + 'static {
     fn scroll_tab(&self, tab_id: u32, dx: i32, dy: i32) -> Result<(), String>;
     fn screenshot_tab(&self, tab_id: u32) -> Result<String, String>;
     fn get_tab_url(&self, tab_id: u32) -> Result<String, String>;
-    /// Displays an unspoofable native OS confirmation dialog on the UI thread.
-    fn confirm_sensitive_action(&self, title: &str, prompt: &str) -> bool;
+    /// Displays an unspoofable native OS confirmation dialog on the UI thread with
+    /// Allow once, Always allow this domain, and Deny (default).
+    fn confirm_sensitive_action(&self, title: &str, prompt: &str, domain: &str) -> ConfirmDecision;
     /// Persists a user-approved domain to config.
     fn on_domain_approved(&self, domain: &str);
 }

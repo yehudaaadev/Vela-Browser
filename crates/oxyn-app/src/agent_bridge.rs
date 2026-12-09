@@ -4,7 +4,9 @@ use std::{
 };
 
 use cef::{ImplTask, Task, ThreadId, WrapTask, post_task, rc::Rc, wrap_task};
-use oxyn_agent::{AgentTabInfo, BrowserBridge, ElementMetadata, SnapshotResult, format_ax_tree};
+use oxyn_agent::{
+    AgentTabInfo, BrowserBridge, ConfirmDecision, ElementMetadata, SnapshotResult, format_ax_tree,
+};
 use oxyn_tabs::TabId;
 use serde_json::{Value, json};
 
@@ -275,10 +277,19 @@ impl BrowserBridge for OxynBrowserBridge {
             .map(|(url, _)| url)
     }
 
-    fn confirm_sensitive_action(&self, title: &str, prompt: &str) -> bool {
+    fn confirm_sensitive_action(
+        &self,
+        title: &str,
+        prompt: &str,
+        domain: &str,
+    ) -> ConfirmDecision {
         let t = title.to_string();
         let p = prompt.to_string();
-        run_on_ui(CONFIRM_TIMEOUT, move || window::show_confirm_dialog(&t, &p)).unwrap_or(false)
+        let d = domain.to_string();
+        run_on_ui(CONFIRM_TIMEOUT, move || {
+            window::show_confirm_dialog(&t, &p, &d)
+        })
+        .unwrap_or(ConfirmDecision::Deny)
     }
 
     fn on_domain_approved(&self, domain: &str) {

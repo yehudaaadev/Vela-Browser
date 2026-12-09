@@ -88,6 +88,7 @@ impl Default for BrowserState {
                 agent_allow_screenshot: false,
                 agent_allowed_domains: Vec::new(),
                 agent_denied_domains: Vec::new(),
+                agent_allow_once_ttl_secs: oxyn_agent::DEFAULT_ALLOW_ONCE_TTL_SECS,
                 show_audit_log: false,
                 no_sandbox: false,
             },
@@ -302,6 +303,7 @@ pub fn start_agent_server() {
         audit_log_path: config::audit_log_path(),
         allowed_domains: s.config.agent_allowed_domains.clone(),
         denied_domains: s.config.agent_denied_domains.clone(),
+        allow_once_ttl_secs: s.config.agent_allow_once_ttl_secs,
     });
 
     match oxyn_agent::start_agent_server(server_cfg, Arc::new(OxynBrowserBridge)) {

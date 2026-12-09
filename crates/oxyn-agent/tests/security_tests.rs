@@ -8,8 +8,8 @@ use std::{
 };
 
 use oxyn_agent::{
-    AgentServerConfig, AgentTabInfo, BrowserBridge, ElementMetadata, SnapshotResult,
-    format_ax_tree, start_agent_server,
+    AgentServerConfig, AgentTabInfo, BrowserBridge, ConfirmDecision, ElementMetadata,
+    SnapshotResult, format_ax_tree, start_agent_server,
 };
 use serde_json::json;
 
@@ -113,8 +113,12 @@ impl BrowserBridge for MockBridge {
         Ok("https://example.org".into())
     }
 
-    fn confirm_sensitive_action(&self, _title: &str, _prompt: &str) -> bool {
-        self.confirm_result.load(Ordering::SeqCst)
+    fn confirm_sensitive_action(&self, _title: &str, _prompt: &str, _domain: &str) -> ConfirmDecision {
+        if self.confirm_result.load(Ordering::SeqCst) {
+            ConfirmDecision::AllowOnce
+        } else {
+            ConfirmDecision::Deny
+        }
     }
 
     fn on_domain_approved(&self, _domain: &str) {}
@@ -146,6 +150,7 @@ fn blocks_unauthenticated_dns_rebinding_and_web_page_cors_requests() {
         audit_log_path: audit_path.clone(),
         allowed_domains: vec!["example.org".into()],
         denied_domains: vec!["denied.example".into()],
+        ..AgentServerConfig::default()
     };
     let handle = start_agent_server(cfg, Arc::new(MockBridge::new(false)))
         .expect("start agent server on ephemeral loopback port");

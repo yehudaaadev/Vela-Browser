@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
-use oxyn_agent::DEFAULT_AGENT_PORT;
+use oxyn_agent::{DEFAULT_AGENT_PORT, DEFAULT_ALLOW_ONCE_TTL_SECS};
 use oxyn_tabs::DEFAULT_SLEEP_TIMEOUT_SECS;
 
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q={query}";
@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub agent_allow_screenshot: bool,
     pub agent_allowed_domains: Vec<String>,
     pub agent_denied_domains: Vec<String>,
+    pub agent_allow_once_ttl_secs: u64,
     pub show_audit_log: bool,
     pub no_sandbox: bool,
 }
@@ -37,6 +38,7 @@ pub struct PersistedConfig {
     pub agent_allow_screenshot: bool,
     pub agent_allowed_domains: Vec<String>,
     pub agent_denied_domains: Vec<String>,
+    pub agent_allow_once_ttl_secs: u64,
 }
 
 impl Default for PersistedConfig {
@@ -51,6 +53,7 @@ impl Default for PersistedConfig {
             agent_allow_screenshot: false,
             agent_allowed_domains: Vec::new(),
             agent_denied_domains: Vec::new(),
+            agent_allow_once_ttl_secs: DEFAULT_ALLOW_ONCE_TTL_SECS,
         }
     }
 }
@@ -70,6 +73,7 @@ impl AppConfig {
         let mut agent_allow_screenshot = persisted.agent_allow_screenshot;
         let agent_allowed_domains = persisted.agent_allowed_domains;
         let agent_denied_domains = persisted.agent_denied_domains;
+        let mut agent_allow_once_ttl_secs = persisted.agent_allow_once_ttl_secs;
         let mut start_urls: Vec<String> = Vec::new();
         let mut update_filters = false;
         let mut show_audit_log = false;
@@ -122,6 +126,15 @@ impl AppConfig {
                 agent_port = p;
             } else if arg == "--agent-allow-screenshot" {
                 agent_allow_screenshot = true;
+            } else if let Some(val) = arg.strip_prefix("--agent-allow-once-ttl=") {
+                if let Ok(secs) = val.trim().parse::<u64>() {
+                    agent_allow_once_ttl_secs = secs;
+                }
+            } else if arg == "--agent-allow-once-ttl"
+                && let Some(val) = args.next()
+                && let Ok(secs) = val.trim().parse::<u64>()
+            {
+                agent_allow_once_ttl_secs = secs;
             } else if arg == "--show-audit-log" {
                 show_audit_log = true;
             } else if arg == "--no-sandbox" {
@@ -141,6 +154,7 @@ impl AppConfig {
             agent_allow_screenshot,
             agent_allowed_domains,
             agent_denied_domains,
+            agent_allow_once_ttl_secs,
             show_audit_log,
             no_sandbox,
         }
@@ -157,6 +171,7 @@ impl AppConfig {
             agent_allow_screenshot: self.agent_allow_screenshot,
             agent_allowed_domains: self.agent_allowed_domains.clone(),
             agent_denied_domains: self.agent_denied_domains.clone(),
+            agent_allow_once_ttl_secs: self.agent_allow_once_ttl_secs,
         }
     }
 }
@@ -279,6 +294,11 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.agent_denied_domains = list;
                 }
             }
+            "agent_allow_once_ttl_secs" => {
+                if let Ok(secs) = val.parse::<u64>() {
+                    cfg.agent_allow_once_ttl_secs = secs;
+                }
+            }
             _ => {}
         }
     }
@@ -296,7 +316,8 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          agent_port = {}\n\
          agent_allow_screenshot = {}\n\
          agent_allowed_domains = [{}]\n\
-         agent_denied_domains = [{}]\n",
+         agent_denied_domains = [{}]\n\
+         agent_allow_once_ttl_secs = {}\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.adblock_enabled,
@@ -306,6 +327,7 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         cfg.agent_allow_screenshot,
         format_toml_array(&cfg.agent_allowed_domains),
         format_toml_array(&cfg.agent_denied_domains),
+        cfg.agent_allow_once_ttl_secs,
     )
 }
 
@@ -498,6 +520,7 @@ mod tests {
             agent_allow_screenshot: true,
             agent_allowed_domains: vec!["en.wikipedia.org".to_string()],
             agent_denied_domains: vec!["bank.example".to_string()],
+            agent_allow_once_ttl_secs: 45,
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

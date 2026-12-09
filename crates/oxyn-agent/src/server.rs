@@ -5,7 +5,7 @@ use std::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -30,8 +30,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     audit::AuditLogger,
-    bridge::BrowserBridge,
-    policy::{DomainPolicy, PermissionDecision},
+    bridge::{BrowserBridge, ConfirmDecision},
+    policy::{DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy, PermissionDecision},
     security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header},
 };
 
@@ -47,6 +47,7 @@ pub struct AgentServerConfig {
     pub audit_log_path: PathBuf,
     pub allowed_domains: Vec<String>,
     pub denied_domains: Vec<String>,
+    pub allow_once_ttl_secs: u64,
 }
 
 impl Default for AgentServerConfig {
@@ -57,6 +58,7 @@ impl Default for AgentServerConfig {
             audit_log_path: std::env::temp_dir().join("oxyn-agent-audit.log"),
             allowed_domains: Vec::new(),
             denied_domains: Vec::new(),
+            allow_once_ttl_secs: DEFAULT_ALLOW_ONCE_TTL_SECS,
         }
     }
 }
@@ -67,6 +69,7 @@ pub struct AgentServerHandle {
     shutdown: CancellationToken,
     running: Arc<AtomicBool>,
     audit: Arc<AuditLogger>,
+    policy: Arc<RwLock<DomainPolicy>>,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -92,6 +95,10 @@ impl AgentServerHandle {
 
     pub fn audit_logger(&self) -> Arc<AuditLogger> {
         self.audit.clone()
+    }
+
+    pub fn policy(&self) -> Arc<RwLock<DomainPolicy>> {
+        self.policy.clone()
     }
 
     /// Kill switch: immediately revokes the session token and shuts down the HTTP server.
@@ -196,22 +203,63 @@ impl SharedAgentContext {
                 Err(reason)
             }
             PermissionDecision::RequireConfirmation(prompt) => {
-                let approved = self
-                    .bridge
-                    .confirm_sensitive_action("Oxyn Agent Permission Request", &prompt);
-                if approved {
-                    if let Ok(mut policy) = self.policy.write() {
-                        policy.allow_domain(&domain);
-                    }
-                    self.bridge.on_domain_approved(&domain);
-                    self.audit
-                        .record(tool, tab_id, &domain, "confirmed_allow", true);
-                    Ok(())
-                } else {
-                    self.audit
-                        .record(tool, tab_id, &domain, "confirmed_deny", false);
-                    Err(format!("User denied agent navigation to '{domain}'"))
+                let action_key = format!("navigate:{domain}:{url}");
+                self.resolve_confirmation(
+                    tool,
+                    tab_id,
+                    &domain,
+                    &action_key,
+                    "Oxyn Agent Permission Request",
+                    &prompt,
+                )
+                .map_err(|_| format!("User denied agent navigation to '{domain}'"))
+            }
+        }
+    }
+
+    fn resolve_confirmation(
+        &self,
+        tool: &str,
+        tab_id: Option<u32>,
+        domain: &str,
+        action_key: &str,
+        title: &str,
+        prompt: &str,
+    ) -> Result<(), String> {
+        let now = Instant::now();
+        if self
+            .policy
+            .write()
+            .is_ok_and(|mut p| p.has_valid_allow_once(action_key, now))
+        {
+            self.audit
+                .record(tool, tab_id, domain, "allow_once_cached", true);
+            return Ok(());
+        }
+
+        match self.bridge.confirm_sensitive_action(title, prompt, domain) {
+            ConfirmDecision::AllowOnce => {
+                if let Ok(mut policy) = self.policy.write() {
+                    policy.grant_allow_once(action_key, Instant::now());
                 }
+                self.audit.record(tool, tab_id, domain, "allow_once", true);
+                Ok(())
+            }
+            ConfirmDecision::AlwaysAllowDomain => {
+                if !domain.is_empty() {
+                    if let Ok(mut policy) = self.policy.write() {
+                        policy.allow_domain(domain);
+                    }
+                    self.bridge.on_domain_approved(domain);
+                }
+                self.audit
+                    .record(tool, tab_id, domain, "always_allow", true);
+                Ok(())
+            }
+            ConfirmDecision::Deny => {
+                self.audit
+                    .record(tool, tab_id, domain, "confirmed_deny", false);
+                Err(format!("User denied {tool}"))
             }
         }
     }
@@ -491,16 +539,17 @@ impl OxynMcpService {
                         "AI agent wants to click an element:\n\n{reason}\n\nElement: {} (<{}> '{}')",
                         element_id, meta.tag, meta.label
                     );
-                    if !ctx
-                        .bridge
-                        .confirm_sensitive_action("Oxyn Sensitive Action Confirmation", &prompt)
-                    {
-                        ctx.audit
-                            .record("page.click", Some(tab_id), &domain, "confirmed_deny", false);
-                        return Err(format!("User denied click ({reason})"));
-                    }
-                    ctx.audit
-                        .record("page.click", Some(tab_id), &domain, "confirmed_allow", true);
+                    let action_key =
+                        format!("click:{domain}:{element_id}:{}:{}", meta.tag, meta.label);
+                    ctx.resolve_confirmation(
+                        "page.click",
+                        Some(tab_id),
+                        &domain,
+                        &action_key,
+                        "Oxyn Sensitive Action Confirmation",
+                        &prompt,
+                    )
+                    .map_err(|_| format!("User denied click ({reason})"))?;
                 }
             }
             ctx.bridge.click_element(tab_id, &element_id)
@@ -549,16 +598,19 @@ impl OxynMcpService {
                         "AI agent wants to type text:\n\n{reason}\n\nElement: {} (type='{}', label='{}')",
                         element_id, meta.input_type, meta.label
                     );
-                    if !ctx
-                        .bridge
-                        .confirm_sensitive_action("Oxyn Sensitive Input Confirmation", &prompt)
-                    {
-                        ctx.audit
-                            .record("page.type", Some(tab_id), &domain, "confirmed_deny", false);
-                        return Err(format!("User denied typing ({reason})"));
-                    }
-                    ctx.audit
-                        .record("page.type", Some(tab_id), &domain, "confirmed_allow", true);
+                    let action_key = format!(
+                        "type:{domain}:{element_id}:{}:{}",
+                        meta.input_type, meta.label
+                    );
+                    ctx.resolve_confirmation(
+                        "page.type",
+                        Some(tab_id),
+                        &domain,
+                        &action_key,
+                        "Oxyn Sensitive Input Confirmation",
+                        &prompt,
+                    )
+                    .map_err(|_| format!("User denied typing ({reason})"))?;
                 }
             }
             ctx.bridge.type_text(tab_id, &element_id, &text)
@@ -688,10 +740,9 @@ pub fn start_agent_server(
     let shutdown = CancellationToken::new();
     let running = Arc::new(AtomicBool::new(true));
     let audit = Arc::new(AuditLogger::new(config.audit_log_path.clone()));
-    let policy = Arc::new(RwLock::new(DomainPolicy::new(
-        config.allowed_domains,
-        config.denied_domains,
-    )));
+    let mut domain_policy = DomainPolicy::new(config.allowed_domains, config.denied_domains);
+    domain_policy.set_allow_once_ttl(Duration::from_secs(config.allow_once_ttl_secs));
+    let policy = Arc::new(RwLock::new(domain_policy));
 
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     let std_listener = std::net::TcpListener::bind(bind_addr)
@@ -714,7 +765,7 @@ pub fn start_agent_server(
 
     let shared_ctx = SharedAgentContext {
         bridge,
-        policy,
+        policy: policy.clone(),
         audit: audit.clone(),
         allow_screenshot: config.allow_screenshot,
     };
@@ -790,6 +841,7 @@ pub fn start_agent_server(
         shutdown,
         running,
         audit,
+        policy,
         _thread: Some(handle),
     })
 }

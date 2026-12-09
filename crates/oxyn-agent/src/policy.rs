@@ -1,8 +1,13 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use url::Url;
 
 use crate::bridge::ElementMetadata;
+
+pub const DEFAULT_ALLOW_ONCE_TTL_SECS: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionDecision {
@@ -11,10 +16,23 @@ pub enum PermissionDecision {
     Deny(String),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DomainPolicy {
     allowed: HashSet<String>,
     denied: HashSet<String>,
+    allow_once_ttl: Duration,
+    allow_once_grants: HashMap<String, Instant>,
+}
+
+impl Default for DomainPolicy {
+    fn default() -> Self {
+        Self {
+            allowed: HashSet::new(),
+            denied: HashSet::new(),
+            allow_once_ttl: Duration::from_secs(DEFAULT_ALLOW_ONCE_TTL_SECS),
+            allow_once_grants: HashMap::new(),
+        }
+    }
 }
 
 impl DomainPolicy {
@@ -82,6 +100,36 @@ impl DomainPolicy {
         let mut out: Vec<String> = self.denied.iter().cloned().collect();
         out.sort();
         out
+    }
+
+    pub fn set_allow_once_ttl(&mut self, ttl: Duration) {
+        self.allow_once_ttl = ttl;
+    }
+
+    pub fn allow_once_ttl(&self) -> Duration {
+        self.allow_once_ttl
+    }
+
+    /// Records a short-lived, action-scoped "Allow once" grant without touching the persistent allow list.
+    pub fn grant_allow_once(&mut self, action_key: impl Into<String>, now: Instant) {
+        self.purge_expired_allow_once(now);
+        if self.allow_once_ttl.is_zero() {
+            return;
+        }
+        let expires_at = now + self.allow_once_ttl;
+        self.allow_once_grants.insert(action_key.into(), expires_at);
+    }
+
+    /// Returns true if a non-expired "Allow once" grant exists for this exact action.
+    pub fn has_valid_allow_once(&mut self, action_key: &str, now: Instant) -> bool {
+        self.purge_expired_allow_once(now);
+        self.allow_once_grants
+            .get(action_key)
+            .is_some_and(|exp| now < *exp)
+    }
+
+    pub fn purge_expired_allow_once(&mut self, now: Instant) {
+        self.allow_once_grants.retain(|_, exp| now < *exp);
     }
 
     pub fn evaluate_navigation(&self, raw_url: &str) -> PermissionDecision {
@@ -574,5 +622,24 @@ mod tests {
             policy.evaluate_type(&card),
             PermissionDecision::RequireConfirmation(_)
         ));
+    }
+
+    #[test]
+    fn allow_once_is_action_scoped_expires_and_never_modifies_allow_list() {
+        let mut policy = DomainPolicy::new(Vec::<&str>::new(), Vec::<&str>::new());
+        policy.set_allow_once_ttl(Duration::from_secs(60));
+
+        let t0 = Instant::now();
+        let action_a = "click:shop.example:e5:button:Confirm";
+        let action_b = "click:shop.example:e6:button:Place order";
+
+        policy.grant_allow_once(action_a, t0);
+
+        assert!(policy.allowed_domains().is_empty());
+        assert!(!policy.is_domain_trusted("shop.example"));
+        assert!(policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(30)));
+        assert!(!policy.has_valid_allow_once(action_b, t0 + Duration::from_secs(30)));
+        assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(60)));
+        assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(61)));
     }
 }

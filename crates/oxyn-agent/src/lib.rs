@@ -13,9 +13,10 @@ pub mod server;
 pub mod snapshot;
 
 pub use audit::AuditLogger;
-pub use bridge::{AgentTabInfo, BrowserBridge, ElementMetadata};
+pub use bridge::{AgentTabInfo, BrowserBridge, ConfirmDecision, ElementMetadata};
 pub use policy::{
-    DomainPolicy, PermissionDecision, classify_sensitive_click, classify_sensitive_input,
+    DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy, PermissionDecision, classify_sensitive_click,
+    classify_sensitive_input,
 };
 pub use security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header};
 pub use server::{AgentServerConfig, AgentServerHandle, DEFAULT_AGENT_PORT, start_agent_server};

@@ -19,18 +19,22 @@ use windows_sys::Win32::{
             VK_P, VK_RETURN, VK_SHIFT, VK_T, VK_W,
         },
         WindowsAndMessaging::{
-            BN_CLICKED, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW,
-            DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, KillTimer, LoadCursorW,
-            MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-            MessageBoxW, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOW, SendMessageW, SetTimer,
-            SetWindowLongPtrW, SetWindowTextW, ShowWindow, WM_CHAR, WM_CLOSE, WM_COMMAND,
-            WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-            WNDPROC, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-            WS_VISIBLE,
+            BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
+            GWLP_WNDPROC, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL, IDOK,
+            IsDialogMessageW, KillTimer, LoadCursorW, MB_ICONINFORMATION, MB_OK, MSG, MessageBoxW,
+            MoveWindow, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW,
+            SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+            TranslateMessage, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_KEYDOWN,
+            WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
+            WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+            WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
         },
     },
 };
+
+use oxyn_agent::ConfirmDecision;
 
 use crate::{
     cef_app,
@@ -129,20 +133,270 @@ pub fn destroy_child_window(hwnd: HWND) {
     }
 }
 
-/// Native Win32 confirmation dialog for sensitive agent actions (unspoofable by web content).
-pub fn show_confirm_dialog(title: &str, prompt: &str) -> bool {
+const ID_CONFIRM_ALLOW_ONCE: u16 = 2001;
+const ID_CONFIRM_ALWAYS_ALLOW: u16 = 2002;
+const ID_CONFIRM_DENY: u16 = 2003;
+
+thread_local! {
+    static CONFIRM_DIALOG_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static CONFIRM_DIALOG_RESULT: Cell<Option<ConfirmDecision>> = const { Cell::new(None) };
+}
+
+/// Native Win32 modal confirmation dialog offering Allow once, Always allow this domain, and Deny.
+/// Default button (Enter / Escape / Close) is always Deny, never Always allow.
+pub fn show_confirm_dialog(title: &str, prompt: &str, domain: &str) -> ConfirmDecision {
     let owner = tabs::with_state(|s| s.main_hwnd);
+    let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
+    let class_name = to_wide("OxynConfirmDialogClass");
+
+    CONFIRM_DIALOG_REGISTERED.with(|reg| {
+        if !reg.get() {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfnWndProc: Some(confirm_dialog_wndproc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: ptr::null_mut(),
+                hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
+                hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
+                lpszMenuName: ptr::null(),
+                lpszClassName: class_name.as_ptr(),
+                hIconSm: ptr::null_mut(),
+            };
+            unsafe {
+                RegisterClassExW(&wc);
+            }
+            reg.set(true);
+        }
+    });
+
+    let dlg_w = 500;
+    let dlg_h = 220;
+    let (x, y) = unsafe {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if !owner.is_null() && GetWindowRect(owner, &mut rect) != 0 {
+            let cx = rect.left + (rect.right - rect.left - dlg_w) / 2;
+            let cy = rect.top + (rect.bottom - rect.top - dlg_h) / 2;
+            (cx.max(0), cy.max(0))
+        } else {
+            let sw = GetSystemMetrics(SM_CXSCREEN);
+            let sh = GetSystemMetrics(SM_CYSCREEN);
+            (((sw - dlg_w) / 2).max(0), ((sh - dlg_h) / 2).max(0))
+        }
+    };
+
+    CONFIRM_DIALOG_RESULT.with(|r| r.set(None));
+
     let title_w = to_wide(title);
-    let prompt_w = to_wide(prompt);
-    let res = unsafe {
-        MessageBoxW(
-            owner,
-            prompt_w.as_ptr(),
+    let dlg = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+            class_name.as_ptr(),
             title_w.as_ptr(),
-            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x,
+            y,
+            dlg_w,
+            dlg_h,
+            owner,
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
         )
     };
-    res == IDYES
+    if dlg.is_null() {
+        return ConfirmDecision::Deny;
+    }
+
+    let font = unsafe {
+        CreateFontW(
+            -14,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
+            to_wide("Segoe UI").as_ptr(),
+        )
+    };
+
+    let static_class = to_wide("STATIC");
+    let button_class = to_wide("BUTTON");
+    let prompt_w = to_wide(prompt);
+    let lbl_allow_once = to_wide("Allow once");
+    let lbl_always = if domain.is_empty() {
+        to_wide("Always allow this domain")
+    } else {
+        to_wide(&format!("Always allow {domain}"))
+    };
+    let lbl_deny = to_wide("Deny");
+
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: dlg_w,
+        bottom: dlg_h,
+    };
+    unsafe {
+        GetClientRect(dlg, &mut client);
+    }
+    let cw = client.right - client.left;
+    let ch = client.bottom - client.top;
+    let btn_y = ch - 44;
+
+    let label_hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            static_class.as_ptr(),
+            prompt_w.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            16,
+            16,
+            cw - 32,
+            btn_y - 28,
+            dlg,
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        )
+    };
+    let btn_once = unsafe {
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            lbl_allow_once.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            16,
+            btn_y,
+            104,
+            30,
+            dlg,
+            ID_CONFIRM_ALLOW_ONCE as usize as HMENU,
+            hinstance,
+            ptr::null(),
+        )
+    };
+    let btn_always = unsafe {
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            lbl_always.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            128,
+            btn_y,
+            cw - 246,
+            30,
+            dlg,
+            ID_CONFIRM_ALWAYS_ALLOW as usize as HMENU,
+            hinstance,
+            ptr::null(),
+        )
+    };
+    let btn_deny = unsafe {
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            lbl_deny.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+            cw - 110,
+            btn_y,
+            94,
+            30,
+            dlg,
+            ID_CONFIRM_DENY as usize as HMENU,
+            hinstance,
+            ptr::null(),
+        )
+    };
+
+    unsafe {
+        for hwnd in [label_hwnd, btn_once, btn_always, btn_deny] {
+            if !hwnd.is_null() && !font.is_null() {
+                SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1);
+            }
+        }
+        if domain.is_empty() && !btn_always.is_null() {
+            EnableWindow(btn_always, 0);
+        }
+        if !owner.is_null() {
+            EnableWindow(owner, 0);
+        }
+        ShowWindow(dlg, SW_SHOW);
+        SetForegroundWindow(dlg);
+        SetFocus(btn_deny);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while CONFIRM_DIALOG_RESULT.with(|r| r.get().is_none()) {
+            let gm = GetMessageW(&mut msg, ptr::null_mut(), 0, 0);
+            if gm <= 0 {
+                CONFIRM_DIALOG_RESULT.with(|r| r.set(Some(ConfirmDecision::Deny)));
+                break;
+            }
+            if IsDialogMessageW(dlg, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        if !owner.is_null() {
+            EnableWindow(owner, 1);
+        }
+        DestroyWindow(dlg);
+        if !font.is_null() {
+            DeleteObject(font);
+        }
+        if !owner.is_null() {
+            SetForegroundWindow(owner);
+        }
+    }
+
+    CONFIRM_DIALOG_RESULT
+        .with(|r| r.take())
+        .unwrap_or(ConfirmDecision::Deny)
+}
+
+unsafe extern "system" fn confirm_dialog_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as u16;
+            let decision = match id {
+                ID_CONFIRM_ALLOW_ONCE => Some(ConfirmDecision::AllowOnce),
+                ID_CONFIRM_ALWAYS_ALLOW => Some(ConfirmDecision::AlwaysAllowDomain),
+                ID_CONFIRM_DENY => Some(ConfirmDecision::Deny),
+                x if x as i32 == IDOK || x as i32 == IDCANCEL => Some(ConfirmDecision::Deny),
+                _ => None,
+            };
+            if let Some(d) = decision {
+                CONFIRM_DIALOG_RESULT.with(|r| r.set(Some(d)));
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CLOSE => {
+            CONFIRM_DIALOG_RESULT.with(|r| r.set(Some(ConfirmDecision::Deny)));
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
 pub fn show_info_dialog(title: &str, body: &str) {
