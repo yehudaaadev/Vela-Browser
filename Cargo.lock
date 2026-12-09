@@ -1218,7 +1218,9 @@ version = "0.1.0"
 dependencies = [
  "cef",
  "oxyn-adblock",
+ "oxyn-agent",
  "oxyn-tabs",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
