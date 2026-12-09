@@ -1,3 +1,22 @@
-//! Local AI-agent control API and permission guardrails for Oxyn.
+//! Local AI-agent MCP server and security/permission guardrails for Oxyn.
 //!
-//! Reserved for a later stage.
+//! Exposes a localhost-only (`127.0.0.1`) MCP Streamable HTTP server protected by
+//! per-session bearer auth, strict `Host`/`Origin` validation, rate limiting,
+//! per-domain allow/deny policies, sensitive-action confirmation hooks, prompt-injection
+//! framing, a kill switch, and an append-only local audit log.
+
+pub mod audit;
+pub mod bridge;
+pub mod policy;
+pub mod security;
+pub mod server;
+pub mod snapshot;
+
+pub use audit::AuditLogger;
+pub use bridge::{AgentTabInfo, BrowserBridge, ElementMetadata};
+pub use policy::{
+    DomainPolicy, PermissionDecision, classify_sensitive_click, classify_sensitive_input,
+};
+pub use security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header};
+pub use server::{AgentServerConfig, AgentServerHandle, DEFAULT_AGENT_PORT, start_agent_server};
+pub use snapshot::{ElementRef, SnapshotResult, format_ax_tree};

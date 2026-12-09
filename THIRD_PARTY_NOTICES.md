@@ -41,3 +41,14 @@ Oxyn builds on the following third-party open-source components:
 - Attribution: The EasyList authors
 - License: Dual-licensed under GPL-3.0-or-later OR CC-BY-SA-3.0-or-later
 - Usage: Bundled default ad and tracker filter lists under `assets/filters/` (and optional user-triggered updates).
+
+## rmcp (`modelcontextprotocol/rust-sdk`)
+
+- Repository: <https://github.com/modelcontextprotocol/rust-sdk>
+- License: Apache-2.0
+- Usage: Official Rust Model Context Protocol (MCP) server and Streamable HTTP transport (`oxyn-agent`).
+
+## axum, tokio, serde, serde_json, schemars, getrandom
+
+- Licenses: MIT / Apache-2.0
+- Usage: Localhost-only HTTP transport, async runtime, JSON-RPC schema/serialization, and cryptographic session token generation (`oxyn-agent`).
