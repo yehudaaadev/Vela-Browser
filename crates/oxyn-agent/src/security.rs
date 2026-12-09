@@ -1,6 +1,8 @@
 use std::{
     collections::VecDeque,
     fmt,
+    fs,
+    path::Path,
     sync::{Mutex, RwLock},
     time::{Duration, Instant},
 };
@@ -109,6 +111,62 @@ pub fn validate_host_header(host: Option<&str>) -> bool {
     }
 
     hostname.eq_ignore_ascii_case("127.0.0.1") || hostname.eq_ignore_ascii_case("localhost")
+}
+
+/// Writes the session bearer token to `path` and restricts file permissions to the current user.
+/// Never logs or passes the token via command-line arguments.
+pub fn write_restricted_token_file(path: &Path, token: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create token directory {}: {e}", parent.display()))?;
+    }
+    fs::write(path, token)
+        .map_err(|e| format!("Failed to write token file {}: {e}", path.display()))?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        if !user.trim().is_empty() {
+            let grant = format!("{}:(F)", user.trim());
+            let status = std::process::Command::new("icacls")
+                .arg(path)
+                .arg("/inheritance:r")
+                .arg("/grant:r")
+                .arg(&grant)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if let Ok(s) = status
+                && !s.success()
+            {
+                let _ = fs::remove_file(path);
+                return Err(format!(
+                    "Failed to restrict NTFS permissions on token file {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to chmod token file {}: {e}", path.display()))?;
+    }
+
+    Ok(())
+}
+
+/// Overwrites and deletes the session token file on shutdown or kill switch.
+pub fn delete_token_file(path: &Path) {
+    if path.exists() {
+        let _ = fs::write(path, [0u8; 64]);
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Validates HTTP `Origin` header to block cross-origin browser requests and DNS rebinding.

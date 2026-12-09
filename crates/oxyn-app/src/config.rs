@@ -220,6 +220,16 @@ pub fn audit_log_path() -> PathBuf {
     oxyn_data_root().join("agent-audit.log")
 }
 
+pub fn agent_token_file_path() -> PathBuf {
+    if let Ok(val) = env::var("OXYN_AGENT_TOKEN_PATH") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    oxyn_data_root().join("agent-session.token")
+}
+
 pub fn load_persisted_config(path: &std::path::Path) -> PersistedConfig {
     let Ok(text) = fs::read_to_string(path) else {
         return PersistedConfig::default();

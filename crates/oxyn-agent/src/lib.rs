@@ -19,6 +19,9 @@ pub use policy::{
     PermissionDecision, classify_sensitive_click, classify_sensitive_input,
     extract_domain_from_url, format_download_size, is_blocked_agent_download,
 };
-pub use security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header};
+pub use security::{
+    RateLimiter, SessionToken, delete_token_file, validate_host_header, validate_origin_header,
+    write_restricted_token_file,
+};
 pub use server::{AgentServerConfig, AgentServerHandle, DEFAULT_AGENT_PORT, start_agent_server};
 pub use snapshot::{ElementRef, SnapshotResult, format_ax_tree};

@@ -1,4 +1,7 @@
-use std::{cell::Cell, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    ptr,
+};
 
 use cef::Rect;
 use windows_sys::Win32::{
@@ -8,7 +11,9 @@ use windows_sys::Win32::{
         DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_NORMAL, HBRUSH, OUT_DEFAULT_PRECIS,
     },
     System::{
-        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+        },
         LibraryLoader::GetModuleHandleW,
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
     },
@@ -65,10 +70,13 @@ const TAB_ID_STRIDE: u16 = 1000;
 
 const TIMER_SLEEP_CHECK: usize = 1;
 const SLEEP_CHECK_INTERVAL_MS: u32 = 5000;
+const TIMER_CLIPBOARD_CLEAR: usize = 2;
+const CLIPBOARD_CLEAR_MS: u32 = 30_000;
 const CF_UNICODETEXT: u32 = 13;
 
 thread_local! {
     static ORIG_EDIT_WNDPROC: Cell<Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>> = const { Cell::new(None) };
+    static PENDING_CLIPBOARD_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub fn create_main_window() {
@@ -453,6 +461,60 @@ pub fn copy_text_to_clipboard(text: &str) {
                 GlobalUnlock(hmem);
                 let _ = SetClipboardData(CF_UNICODETEXT, hmem);
             }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+pub fn copy_token_to_clipboard_with_auto_clear(token: &str) {
+    copy_text_to_clipboard(token);
+    PENDING_CLIPBOARD_TOKEN.with(|slot| {
+        *slot.borrow_mut() = Some(token.to_string());
+    });
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    if !owner.is_null() {
+        unsafe {
+            SetTimer(owner, TIMER_CLIPBOARD_CLEAR, CLIPBOARD_CLEAR_MS, None);
+        }
+    }
+}
+
+pub fn clear_clipboard_if_token() {
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    if !owner.is_null() {
+        unsafe {
+            KillTimer(owner, TIMER_CLIPBOARD_CLEAR);
+        }
+    }
+    let expected = PENDING_CLIPBOARD_TOKEN.with(|slot| slot.borrow_mut().take());
+    let Some(expected_token) = expected else {
+        return;
+    };
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        let matches = if !handle.is_null() {
+            let locked = GlobalLock(handle);
+            if !locked.is_null() {
+                let mut len = 0usize;
+                let ptr_u16 = locked.cast::<u16>();
+                while *ptr_u16.add(len) != 0 && len < 4096 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr_u16, len);
+                let current = String::from_utf16_lossy(slice);
+                GlobalUnlock(handle);
+                current == expected_token
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if matches {
+            let _ = EmptyClipboard();
         }
         let _ = CloseClipboard();
     }
@@ -959,6 +1021,8 @@ unsafe extern "system" fn main_wnd_proc(
         WM_TIMER => {
             if wparam == TIMER_SLEEP_CHECK {
                 tabs::tick_sleep_check();
+            } else if wparam == TIMER_CLIPBOARD_CLEAR {
+                clear_clipboard_if_token();
             }
             0
         }

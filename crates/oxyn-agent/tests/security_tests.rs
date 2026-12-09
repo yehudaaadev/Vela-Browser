@@ -235,3 +235,87 @@ fn blocks_unauthenticated_dns_rebinding_and_web_page_cors_requests() {
 
     let _ = std::fs::remove_file(&audit_path);
 }
+
+#[test]
+fn token_file_lifecycle_and_never_logged_in_audit_or_debug() {
+    let pid = std::process::id();
+    let audit_path = std::env::temp_dir().join(format!("oxyn-token-audit-{pid}.log"));
+    let token_path = std::env::temp_dir().join(format!("oxyn-token-file-{pid}.token"));
+    let _ = std::fs::remove_file(&audit_path);
+    let _ = std::fs::remove_file(&token_path);
+
+    let cfg = AgentServerConfig {
+        port: 0,
+        allow_screenshot: false,
+        audit_log_path: audit_path.clone(),
+        allowed_domains: vec!["example.org".into()],
+        denied_domains: Vec::new(),
+        token_file_path: Some(token_path.clone()),
+        ..AgentServerConfig::default()
+    };
+    let handle = start_agent_server(cfg, Arc::new(MockBridge::new(false)))
+        .expect("start agent server with token file");
+    let addr = handle.addr();
+    let token = handle.reveal_token_for_ui().expect("active token");
+
+    // Token file must exist and contain the exact session token.
+    let file_contents = std::fs::read_to_string(&token_path).expect("read restricted token file");
+    assert_eq!(file_contents.trim(), token);
+
+    // SessionToken Debug formatting must never leak the raw token.
+    let debug_out = format!("{:?}", oxyn_agent::SessionToken::from_raw(token.clone()));
+    assert!(!debug_out.contains(&token), "Debug output leaked token");
+
+    // Exercise authenticated request so audit entries are written.
+    let call_body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tabs.list","arguments":{}}}"#;
+    let resp = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            addr.port(),
+            token,
+            call_body.len(),
+            call_body
+        ),
+    );
+    assert!(resp.starts_with("HTTP/1.1 200"), "expected 200, got: {resp}");
+
+    // Kill switch must delete the token file.
+    handle.kill();
+    assert!(
+        !token_path.exists(),
+        "token file must be deleted on kill switch"
+    );
+
+    // Audit log must never contain the token.
+    let audit_contents = std::fs::read_to_string(&audit_path).unwrap_or_default();
+    assert!(
+        !audit_contents.contains(&token),
+        "audit log leaked session token"
+    );
+
+    // Second session must regenerate a different token and delete it on Drop.
+    let cfg2 = AgentServerConfig {
+        port: 0,
+        allow_screenshot: false,
+        audit_log_path: audit_path.clone(),
+        token_file_path: Some(token_path.clone()),
+        ..AgentServerConfig::default()
+    };
+    let token2 = {
+        let h2 = start_agent_server(cfg2, Arc::new(MockBridge::new(false)))
+            .expect("start second agent server");
+        let t2 = h2.reveal_token_for_ui().expect("second session token");
+        assert_ne!(t2, token, "token must be regenerated every session");
+        assert!(token_path.exists());
+        t2
+    };
+    assert!(
+        !token_path.exists(),
+        "token file must be deleted on shutdown/Drop"
+    );
+    let audit_after = std::fs::read_to_string(&audit_path).unwrap_or_default();
+    assert!(!audit_after.contains(&token2), "audit log leaked token2");
+
+    let _ = std::fs::remove_file(&audit_path);
+}

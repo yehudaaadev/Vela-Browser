@@ -1,6 +1,6 @@
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -32,7 +32,10 @@ use crate::{
     audit::AuditLogger,
     bridge::{BrowserBridge, ConfirmDecision},
     policy::{DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy, PermissionDecision},
-    security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header},
+    security::{
+        RateLimiter, SessionToken, delete_token_file, validate_host_header, validate_origin_header,
+        write_restricted_token_file,
+    },
 };
 
 pub const DEFAULT_AGENT_PORT: u16 = 43117;
@@ -48,6 +51,7 @@ pub struct AgentServerConfig {
     pub allowed_domains: Vec<String>,
     pub denied_domains: Vec<String>,
     pub allow_once_ttl_secs: u64,
+    pub token_file_path: Option<PathBuf>,
 }
 
 impl Default for AgentServerConfig {
@@ -59,6 +63,7 @@ impl Default for AgentServerConfig {
             allowed_domains: Vec::new(),
             denied_domains: Vec::new(),
             allow_once_ttl_secs: DEFAULT_ALLOW_ONCE_TTL_SECS,
+            token_file_path: None,
         }
     }
 }
@@ -66,6 +71,7 @@ impl Default for AgentServerConfig {
 pub struct AgentServerHandle {
     addr: SocketAddr,
     token: Arc<SessionToken>,
+    token_file_path: Option<PathBuf>,
     shutdown: CancellationToken,
     running: Arc<AtomicBool>,
     audit: Arc<AuditLogger>,
@@ -101,9 +107,16 @@ impl AgentServerHandle {
         self.policy.clone()
     }
 
-    /// Kill switch: immediately revokes the session token and shuts down the HTTP server.
+    pub fn token_file_path(&self) -> Option<&Path> {
+        self.token_file_path.as_deref()
+    }
+
+    /// Kill switch: immediately revokes the session token, deletes the token file, and shuts down the HTTP server.
     pub fn kill(&self) {
         self.token.revoke();
+        if let Some(ref p) = self.token_file_path {
+            delete_token_file(p);
+        }
         self.running.store(false, Ordering::SeqCst);
         self.shutdown.cancel();
         self.audit.record("kill_switch", None, "", "revoked", true);
@@ -113,6 +126,9 @@ impl AgentServerHandle {
 impl Drop for AgentServerHandle {
     fn drop(&mut self) {
         self.token.revoke();
+        if let Some(ref p) = self.token_file_path {
+            delete_token_file(p);
+        }
         self.running.store(false, Ordering::SeqCst);
         self.shutdown.cancel();
     }
@@ -737,6 +753,12 @@ pub fn start_agent_server(
     bridge: Arc<dyn BrowserBridge>,
 ) -> Result<AgentServerHandle, String> {
     let token = Arc::new(SessionToken::generate()?);
+    let token_file_path = config.token_file_path.clone();
+    if let Some(ref path) = token_file_path
+        && let Some(raw) = token.reveal_for_ui()
+    {
+        write_restricted_token_file(path, &raw)?;
+    }
     let shutdown = CancellationToken::new();
     let running = Arc::new(AtomicBool::new(true));
     let audit = Arc::new(AuditLogger::new(config.audit_log_path.clone()));
@@ -838,6 +860,7 @@ pub fn start_agent_server(
     Ok(AgentServerHandle {
         addr: actual_addr,
         token,
+        token_file_path,
         shutdown,
         running,
         audit,

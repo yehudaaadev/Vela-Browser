@@ -304,6 +304,7 @@ pub fn start_agent_server() {
         allowed_domains: s.config.agent_allowed_domains.clone(),
         denied_domains: s.config.agent_denied_domains.clone(),
         allow_once_ttl_secs: s.config.agent_allow_once_ttl_secs,
+        token_file_path: Some(config::agent_token_file_path()),
     });
 
     match oxyn_agent::start_agent_server(server_cfg, Arc::new(OxynBrowserBridge)) {
@@ -324,6 +325,7 @@ pub fn kill_agent_server() {
     if let Some(h) = handle {
         h.kill();
     }
+    window::clear_clipboard_if_token();
     window::sync_nav_buttons();
 }
 
@@ -343,7 +345,7 @@ pub fn copy_agent_token_to_clipboard() {
         Some((tok, h.endpoint_url()))
     });
     if let Some((token, _url)) = token_and_url {
-        window::copy_text_to_clipboard(&token);
+        window::copy_token_to_clipboard_with_auto_clear(&token);
     }
 }
 
