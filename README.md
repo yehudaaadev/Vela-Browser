@@ -3,20 +3,38 @@
 Oxyn is a fast, ad-free, agent-ready desktop web browser written in Rust on top of
 the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-apps/cef-rs).
 
-Stage 1 delivers the Windows (`x86_64`) desktop shell in `oxyn-app` with basic
-navigation, configurable search, and multi-tab browsing, alongside workspace stubs
-for upcoming stages.
+Stage 2 adds built-in ad/tracker blocking (`oxyn-adblock`), URL tracking-parameter
+stripping, and idle tab sleeping (`oxyn-tabs`) on top of the Stage 1 Windows
+(`x86_64`) desktop shell (`oxyn-app`).
 
-## Stage 1 Features
+## Current Features (Stage 1 + Stage 2)
 
-- Native Win32 window hosting CEF (`RuntimeStyle::ALLOY`) child browsers
-- Navigation toolbar: Back, Forward, Reload, and an address bar supporting both
-  URLs and search terms
-- Configurable default search engine (`--search-engine` CLI flag or
-  `OXYN_SEARCH_URL` environment variable; defaults to DuckDuckGo)
-- Tab strip: open (`+` or `Ctrl+T`), switch tabs, and close tabs (`x` or `Ctrl+W`)
-- Offline start page (`data:text/html`) with zero telemetry or third-party
-  startup requests
+- **Native Win32 + CEF shell (`oxyn-app`)**: `RuntimeStyle::ALLOY` child browsers,
+  Back/Forward/Reload, configurable search engine, offline `data:text/html` start
+  page (displayed with an empty address bar, also reachable via `oxyn://newtab`),
+  and multi-tab open/switch/close.
+- **Built-in ad & tracker blocking (`oxyn-adblock`)**:
+  - Uses Brave's `adblock` (`=0.13.6`) engine hooked into CEF's
+    `RequestHandler::resource_request_handler` / `ResourceRequestHandler::on_before_resource_load`
+    so blocked requests are cancelled (`RV_CANCEL`) before hitting the network.
+  - Bundles EasyList and EasyPrivacy under `assets/filters/` with manual,
+    user-triggered updates (`--update-filters` fetching only the two official
+    EasyList URLs).
+  - Strips common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `gbraid`,
+    `wbraid`, `dclid`, `msclkid`, `mc_cid`, `mc_eid`, `yclid`, `igshid`, etc.)
+    in `RequestHandler::on_before_browse`.
+  - Per-site allowlist button (`Blk: N` / `Off (N)`) and shortcut (`Ctrl+Shift+A`)
+    persisted to `config.toml`, plus live blocked-request count for the active tab.
+- **Sleeping tabs (`oxyn-tabs`)**:
+  - Tracks per-tab last-active timestamps and sleeps idle background tabs after a
+    configurable timeout (default `600` seconds / 10 minutes), closing the
+    underlying CEF browser while preserving URL, title, favicon URL, and top-level
+    `window.scrollY`.
+  - Slept tabs are marked with `(z) ` in the tab strip; clicking a slept tab
+    recreates its CEF browser and reloads the page.
+  - Never sleeps the active tab, pinned tabs (`Pin` button / `Ctrl+Shift+P`, marked
+    with `* `), or tabs with active `<audio>`/`<video>` playback (detected via a
+    lightweight pre-sleep JS probe; WebAudio-only tabs can be protected with `Pin`).
 
 ## Workspace Layout
 
@@ -24,25 +42,29 @@ for upcoming stages.
 .
 ├── Cargo.toml                # Workspace manifest and pinned dependencies
 ├── LICENSE                   # MPL-2.0 license
-├── THIRD_PARTY_NOTICES.md    # Third-party attributions
-├── SECURITY.md               # Vulnerability disclosure policy and Stage 1 notes
-├── README.md                 # Setup, build, and usage instructions
+├── THIRD_PARTY_NOTICES.md    # Third-party and filter-list attributions
+├── SECURITY.md               # Vulnerability disclosure policy and security notes
+├── README.md                 # Setup, build, usage, and memory benchmark
+├── assets/
+│   └── filters/              # Bundled EasyList and EasyPrivacy lists
+├── scripts/
+│   └── measure-memory.ps1    # 10-tab memory benchmark (OFF vs ON)
 ├── docs/
-│   └── architecture.md       # Stage 1 architecture notes
+│   └── architecture.md       # Architecture notes
 └── crates/
     ├── oxyn-app/             # Win32 shell, tabs UI, address bar, CEF host
-    ├── oxyn-adblock/         # Ad/tracker blocking (stub for later stage)
-    ├── oxyn-tabs/            # Tab manager and sleeping tabs (stub for later stage)
-    └── oxyn-agent/           # Local agent API and permissions (stub for later stage)
+    ├── oxyn-adblock/         # adblock-rust engine, allowlist, param stripper
+    ├── oxyn-tabs/            # Tab lifecycle manager and sleeping-tab state
+    └── oxyn-agent/           # Local agent API and permissions (stub for Stage 3)
 ```
 
 ## Prerequisites (Windows x86_64)
 
 1. **Rust (stable, `x86_64-pc-windows-msvc`)**:
    Install via [rustup](https://rustup.rs/) with default MSVC target.
-2. **Visual Studio Build Tools (C++ workload + Windows SDK)**:
-   Install the **Desktop development with C++** workload (includes `cl.exe`,
-   `link.exe`, and the Windows 10/11 SDK).
+2. **Visual Studio Build Tools (C++ workload + Windows 10/11 SDK)**:
+   Install the **Desktop development with C++** workload (`cl.exe`, `link.exe`,
+   and the Windows 10/11 SDK).
 3. **CMake and Ninja**:
    `cef-dll-sys` compiles `libcef_dll_wrapper` using `cmake -G Ninja`:
    ```powershell
@@ -51,9 +73,7 @@ for upcoming stages.
 
 ## Setup and Build from Scratch (PowerShell)
 
-1. **Open an MSVC Developer environment** (or load `vcvars64.bat` in `cmd.exe`
-   before running `cargo`, because `cmake -G Ninja` requires `cl.exe`,
-   `INCLUDE`, and `LIB` in the environment):
+1. **Open an MSVC Developer environment** (`vcvars64.bat`):
    ```powershell
    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
    cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && powershell -NoExit"
@@ -79,30 +99,62 @@ for upcoming stages.
    cargo run -p oxyn-app
    ```
 
-## Configuration and Keyboard Shortcuts
+## Configuration, CLI Flags, and Shortcuts
 
-- **Custom start URL**:
-  ```powershell
-  cargo run -p oxyn-app -- --url=https://example.com
-  ```
-- **Custom search engine template** (must include `{query}`):
-  ```powershell
-  $env:OXYN_SEARCH_URL = "https://kagi.com/search?q={query}"
-  cargo run -p oxyn-app
-  ```
-  or via CLI flag:
-  ```powershell
-  cargo run -p oxyn-app -- --search-engine="https://search.brave.com/search?q={query}"
-  ```
-- **Shortcuts**:
+Oxyn reads and writes a simple TOML file at `%LOCALAPPDATA%\Oxyn\config.toml`
+(override path with `OXYN_CONFIG_PATH`):
+
+```toml
+search_engine = "https://duckduckgo.com/?q={query}"
+sleep_timeout_secs = 600
+adblock_enabled = true
+allowlist = ["example.com"]
+```
+
+- **CLI flags**:
+  - `--url=<url>` (repeatable): open one or more URLs as tabs on startup
+  - `--search-engine=<template>`: override search URL template (must include `{query}`)
+  - `--sleep-timeout=<secs>`: override idle sleep timeout (`0` disables sleeping)
+  - `--no-adblock`: disable ad/tracker blocking for this run
+  - `--update-filters`: manually download latest EasyList and EasyPrivacy into `%LOCALAPPDATA%\Oxyn\filters\` and exit
+  - `--enable-direct-composition`: opt back into Windows DirectComposition (disabled by default to avoid GPU process breakpoint crashes on problematic display stacks)
+- **Keyboard shortcuts**:
   - `Ctrl+T`: Open new tab
   - `Ctrl+W`: Close active tab
   - `Ctrl+L`: Focus and select the address bar
   - `F5`: Reload active tab
+  - `Ctrl+Shift+A`: Toggle ad/tracker blocking allowlist for the current site
+  - `Ctrl+Shift+P`: Toggle pin on the active tab (pinned tabs never sleep)
   - `Enter` (in address bar): Navigate to URL or run search query
+
+## Memory Comparison (10 Tabs)
+
+Run the reproducible 10-tab benchmark (The Guardian, BBC News, W3Schools, Forbes,
+IGN, TechCrunch, The Verge, Wikipedia, GitHub `cef-rs`, Hacker News):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\measure-memory.ps1
+```
+
+Measured on Windows 11 x64 (`target\debug\oxyn-app.exe`, `2026-12-09`, `--sleep-timeout=30`,
+measured 20s after launch before sleeping and +25s after 9 idle background tabs slept):
+
+| Mode (10 tabs) | Oxyn Processes | Total Working Set | Total Private Memory |
+| --- | ---: | ---: | ---: |
+| Baseline (adblock OFF, sleeping OFF) | 75 | 6,744.2 MB | 3,970.7 MB |
+| Adblock ON (before sleep, 10 tabs awake) | 18 | 2,111.7 MB | 1,307.4 MB |
+| Adblock ON + Sleeping tabs ON (9 tabs slept) | 8 | 945.4 MB | 542.7 MB |
+
+Notes on honesty and methodology:
+- `WorkingSet64` sums each process's working set and double-counts shared pages
+  such as `libcef.dll`; **Total Private Memory** (`PrivateMemorySize64`) is the
+  more accurate indicator of unshared RAM consumption.
+- Ad-heavy sites vary over time and by region; ad blocking accounts for the largest
+  drop because blocked third-party ad/tracker iframes never spawn extra site-isolated
+  renderer processes, and sleeping idle tabs frees the remaining background renderers.
 
 ## License and Attribution
 
 Oxyn is licensed under the [MPL-2.0](LICENSE). See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for CEF, `cef-rs`, and
-`windows-sys` license notices.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for CEF, `cef-rs`, `adblock-rust`,
+`url`, `windows-sys`, EasyList, and EasyPrivacy license notices.
