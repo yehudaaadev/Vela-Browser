@@ -1,26 +1,36 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplFrame};
+use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplFrame, Registration};
+use oxyn_agent::{AgentServerConfig, AgentServerHandle, AgentTabInfo, AuditLogger, ElementRef};
 pub use oxyn_tabs::{TabId, TabSleepState};
 use oxyn_tabs::TabManager;
 use windows_sys::Win32::Foundation::HWND;
 
-use crate::{cef_app, config::{self, AppConfig}, window};
+use crate::{
+    agent_bridge::OxynBrowserBridge,
+    cdp, cef_app,
+    config::{self, AppConfig},
+    window,
+};
 
 #[derive(Default)]
 pub struct TabRuntime {
     pub browser: Option<Browser>,
     pub hwnd: Option<HWND>,
+    pub dev_tools_reg: Option<Registration>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub is_loading: bool,
     pub pending_restore_scroll_y: Option<u32>,
     pub sleeping_in_progress: bool,
     pub probe_sent_at: Option<Instant>,
+    pub agent_controlled: bool,
+    pub snapshot_elements: HashMap<String, ElementRef>,
 }
 
 #[derive(Default)]
@@ -31,6 +41,10 @@ pub struct ToolbarHandles {
     pub address: HWND,
     pub pin: HWND,
     pub shield: HWND,
+    pub share_ai: HWND,
+    pub agent: HWND,
+    pub copy_token: HWND,
+    pub audit: HWND,
     pub new_tab: HWND,
     pub font: isize,
 }
@@ -48,6 +62,7 @@ pub struct BrowserState {
     pub manager: TabManager,
     pub runtime: HashMap<TabId, TabRuntime>,
     pub config: AppConfig,
+    pub agent_handle: Option<AgentServerHandle>,
     pub closing_window: bool,
 }
 
@@ -66,7 +81,14 @@ impl Default for BrowserState {
                 adblock_enabled: true,
                 allowlist: Vec::new(),
                 update_filters: false,
+                agent_enabled: false,
+                agent_port: oxyn_agent::DEFAULT_AGENT_PORT,
+                agent_allow_screenshot: false,
+                agent_allowed_domains: Vec::new(),
+                agent_denied_domains: Vec::new(),
+                show_audit_log: false,
             },
+            agent_handle: None,
             closing_window: false,
         }
     }
@@ -93,7 +115,7 @@ pub fn init_config(cfg: AppConfig) {
 }
 
 pub fn open_startup_tabs() {
-    let urls = with_state(|s| s.config.start_urls.clone());
+    let (urls, start_agent) = with_state(|s| (s.config.start_urls.clone(), s.config.agent_enabled));
     if urls.is_empty() {
         open_new_tab(None);
     } else {
@@ -101,9 +123,16 @@ pub fn open_startup_tabs() {
             open_new_tab(Some(&url));
         }
     }
+    if start_agent {
+        start_agent_server();
+    }
 }
 
 pub fn open_new_tab(url: Option<&str>) {
+    let _ = open_tab_internal(url, false);
+}
+
+fn open_tab_internal(url: Option<&str>, agent_controlled: bool) -> TabId {
     let now = Instant::now();
     let (tab_id, parent_hwnd, target_url, prev_hwnd) = with_state_mut(|s| {
         let target_url = url
@@ -125,6 +154,7 @@ pub fn open_new_tab(url: Option<&str>) {
             id,
             TabRuntime {
                 is_loading: true,
+                agent_controlled,
                 ..Default::default()
             },
         );
@@ -139,7 +169,7 @@ pub fn open_new_tab(url: Option<&str>) {
     }
 
     window::sync_chrome_ui();
-    if config::is_start_page_url(&target_url) {
+    if !agent_controlled && config::is_start_page_url(&target_url) {
         window::focus_address_bar();
     }
 
@@ -147,6 +177,8 @@ pub fn open_new_tab(url: Option<&str>) {
         let bounds = window::browser_bounds(parent_hwnd);
         cef_app::create_browser_for_tab(tab_id, parent_hwnd, &bounds, &target_url);
     }
+
+    tab_id
 }
 
 pub fn switch_to_tab(tab_id: TabId) {
@@ -166,6 +198,7 @@ pub fn switch_to_tab(tab_id: TabId) {
             let rt = s.runtime.entry(tab_id).or_default();
             rt.browser = None;
             rt.hwnd = None;
+            rt.dev_tools_reg = None;
             rt.is_loading = true;
             rt.can_go_back = false;
             rt.can_go_forward = false;
@@ -213,7 +246,6 @@ pub fn close_tab(tab_id: TabId) {
         return;
     }
 
-    // Slept tab or tab closed before on_after_created has no live CEF browser.
     remove_tab_record(tab_id);
 }
 
@@ -232,6 +264,95 @@ pub fn toggle_pin_active() {
     if changed.is_some() {
         window::sync_chrome_ui();
     }
+}
+
+pub fn toggle_share_active_tab() {
+    let changed = with_state_mut(|s| {
+        let active = s.manager.active_tab()?;
+        let rt = s.runtime.entry(active).or_default();
+        rt.agent_controlled = !rt.agent_controlled;
+        Some(rt.agent_controlled)
+    });
+    if changed.is_some() {
+        window::sync_chrome_ui();
+    }
+}
+
+pub fn start_agent_server() {
+    let already_running = with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()));
+    if already_running {
+        return;
+    }
+
+    let server_cfg = with_state(|s| AgentServerConfig {
+        port: s.config.agent_port,
+        allow_screenshot: s.config.agent_allow_screenshot,
+        audit_log_path: config::audit_log_path(),
+        allowed_domains: s.config.agent_allowed_domains.clone(),
+        denied_domains: s.config.agent_denied_domains.clone(),
+    });
+
+    match oxyn_agent::start_agent_server(server_cfg, Arc::new(OxynBrowserBridge)) {
+        Ok(handle) => {
+            with_state_mut(|s| {
+                s.agent_handle = Some(handle);
+            });
+            window::sync_nav_buttons();
+        }
+        Err(err) => {
+            window::show_info_dialog("Oxyn Agent Error", &err);
+        }
+    }
+}
+
+pub fn kill_agent_server() {
+    let handle = with_state_mut(|s| s.agent_handle.take());
+    if let Some(h) = handle {
+        h.kill();
+    }
+    window::sync_nav_buttons();
+}
+
+pub fn toggle_agent_server() {
+    let running = with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()));
+    if running {
+        kill_agent_server();
+    } else {
+        start_agent_server();
+    }
+}
+
+pub fn copy_agent_token_to_clipboard() {
+    let token_and_url = with_state(|s| {
+        let h = s.agent_handle.as_ref()?;
+        let tok = h.reveal_token_for_ui()?;
+        Some((tok, h.endpoint_url()))
+    });
+    if let Some((token, _url)) = token_and_url {
+        window::copy_text_to_clipboard(&token);
+    }
+}
+
+pub fn show_audit_log_dialog() {
+    let logger = AuditLogger::new(config::audit_log_path());
+    let lines = logger.read_recent(25);
+    let body = if lines.is_empty() {
+        format!(
+            "No agent actions recorded yet.\n\nLog file: {}",
+            logger.path().display()
+        )
+    } else {
+        format!(
+            "Recent agent actions ({}):\n\n{}",
+            logger.path().display(),
+            lines.join("\n")
+        )
+    };
+    window::show_info_dialog("Oxyn Agent Audit Log", &body);
+}
+
+pub fn is_agent_running() -> bool {
+    with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()))
 }
 
 pub fn toggle_allowlist_active() {
@@ -256,13 +377,191 @@ pub fn toggle_allowlist_active() {
 
     if let Some(allowlist) = updated_allowlist {
         let persisted = with_state_mut(|s| {
-            s.config.allowlist = allowlist.clone();
-            s.config.to_persisted(allowlist)
+            s.config.allowlist = allowlist;
+            s.config.to_persisted()
         });
         config::save_persisted_config(&config::config_file_path(), &persisted);
         window::sync_nav_buttons();
         reload_active();
     }
+}
+
+pub fn persist_agent_allowed_domain(domain: &str) {
+    let persisted = with_state_mut(|s| {
+        if !s
+            .config
+            .agent_allowed_domains
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(domain))
+        {
+            s.config.agent_allowed_domains.push(domain.to_string());
+            s.config.agent_allowed_domains.sort();
+        }
+        s.config.to_persisted()
+    });
+    config::save_persisted_config(&config::config_file_path(), &persisted);
+}
+
+pub fn list_agent_tabs() -> Vec<AgentTabInfo> {
+    with_state(|s| {
+        let active = s.manager.active_tab();
+        s.manager
+            .tabs()
+            .iter()
+            .filter(|t| {
+                s.runtime
+                    .get(&t.id)
+                    .is_some_and(|r| r.agent_controlled)
+            })
+            .map(|t| AgentTabInfo {
+                tab_id: t.id.0,
+                title: t.title.clone(),
+                url: t.url.clone(),
+                active: active == Some(t.id),
+                slept: t.sleep_state == TabSleepState::Slept,
+                pinned: t.pinned,
+            })
+            .collect()
+    })
+}
+
+pub fn open_agent_tab(url: &str) -> Result<AgentTabInfo, String> {
+    let id = open_tab_internal(Some(url), true);
+    with_state(|s| {
+        let tab = s
+            .manager
+            .get(id)
+            .ok_or_else(|| "Failed to create agent tab".to_string())?;
+        Ok(AgentTabInfo {
+            tab_id: tab.id.0,
+            title: tab.title.clone(),
+            url: tab.url.clone(),
+            active: s.manager.active_tab() == Some(id),
+            slept: tab.sleep_state == TabSleepState::Slept,
+            pinned: tab.pinned,
+        })
+    })
+}
+
+pub fn close_agent_tab(tab_id: TabId) -> Result<(), String> {
+    ensure_agent_controlled(tab_id)?;
+    close_tab(tab_id);
+    Ok(())
+}
+
+pub fn switch_agent_tab(tab_id: TabId) -> Result<(), String> {
+    ensure_agent_controlled(tab_id)?;
+    switch_to_tab(tab_id);
+    Ok(())
+}
+
+pub fn navigate_agent_tab(tab_id: TabId, url: &str) -> Result<AgentTabInfo, String> {
+    ensure_agent_controlled(tab_id)?;
+    let browser = with_state_mut(|s| {
+        if let Some(tab) = s.manager.get_mut(tab_id) {
+            tab.url = url.to_string();
+        }
+        s.runtime.get(&tab_id).and_then(|r| r.browser.clone())
+    });
+
+    if let Some(b) = browser
+        && let Some(frame) = b.main_frame()
+    {
+        let cef_url = cef::CefString::from(url);
+        frame.load_url(Some(&cef_url));
+    }
+
+    with_state(|s| {
+        let tab = s
+            .manager
+            .get(tab_id)
+            .ok_or_else(|| format!("Tab {} not found", tab_id.0))?;
+        Ok(AgentTabInfo {
+            tab_id: tab.id.0,
+            title: tab.title.clone(),
+            url: tab.url.clone(),
+            active: s.manager.active_tab() == Some(tab_id),
+            slept: tab.sleep_state == TabSleepState::Slept,
+            pinned: tab.pinned,
+        })
+    })
+}
+
+pub fn require_agent_browser(tab_id: TabId) -> Result<Browser, String> {
+    ensure_agent_controlled(tab_id)?;
+    with_state(|s| {
+        s.runtime
+            .get(&tab_id)
+            .and_then(|r| r.browser.clone())
+            .ok_or_else(|| format!("Tab {} has no active browser (slept or loading)", tab_id.0))
+    })
+}
+
+pub fn get_agent_tab_meta(tab_id: TabId) -> Result<(String, String), String> {
+    ensure_agent_controlled(tab_id)?;
+    with_state(|s| {
+        let tab = s
+            .manager
+            .get(tab_id)
+            .ok_or_else(|| format!("Tab {} not found", tab_id.0))?;
+        Ok((tab.url.clone(), tab.title.clone()))
+    })
+}
+
+pub fn store_snapshot_elements(tab_id: TabId, elements: Vec<ElementRef>) {
+    with_state_mut(|s| {
+        if let Some(rt) = s.runtime.get_mut(&tab_id) {
+            rt.snapshot_elements.clear();
+            for elem in elements {
+                rt.snapshot_elements.insert(elem.id.clone(), elem);
+            }
+        }
+    });
+}
+
+pub fn resolve_snapshot_element(
+    tab_id: TabId,
+    element_id: &str,
+) -> Result<(ElementRef, String), String> {
+    ensure_agent_controlled(tab_id)?;
+    with_state(|s| {
+        let url = s
+            .manager
+            .get(tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let elem = s
+            .runtime
+            .get(&tab_id)
+            .and_then(|r| r.snapshot_elements.get(element_id))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Element '{}' not found in latest snapshot for tab {} (run page.snapshot first)",
+                    element_id, tab_id.0
+                )
+            })?;
+        Ok((elem, url))
+    })
+}
+
+fn ensure_agent_controlled(tab_id: TabId) -> Result<(), String> {
+    with_state(|s| {
+        if s.manager.get(tab_id).is_none() {
+            return Err(format!("Tab {} does not exist", tab_id.0));
+        }
+        let allowed = s
+            .runtime
+            .get(&tab_id)
+            .is_some_and(|r| r.agent_controlled);
+        if !allowed {
+            return Err(format!(
+                "Tab {} is not agent-controlled or shared by the user",
+                tab_id.0
+            ));
+        }
+        Ok(())
+    })
 }
 
 pub fn navigate_active_tab(raw_input: &str) {
@@ -274,7 +573,9 @@ pub fn navigate_active_tab(raw_input: &str) {
         {
             tab.url = url.clone();
         }
-        let browser = active.and_then(|id| s.runtime.get(&id)).and_then(|r| r.browser.clone());
+        let browser = active
+            .and_then(|id| s.runtime.get(&id))
+            .and_then(|r| r.browser.clone());
         (browser, url)
     });
 
@@ -332,10 +633,12 @@ pub fn reload_active() {
 }
 
 pub fn attach_browser(tab_id: TabId, browser: Browser, child_hwnd: HWND) {
+    let reg = cdp::attach_observer(tab_id, &browser);
     let (is_active, parent_hwnd) = with_state_mut(|s| {
         let rt = s.runtime.entry(tab_id).or_default();
         rt.browser = Some(browser);
         rt.hwnd = Some(child_hwnd);
+        rt.dev_tools_reg = reg;
         rt.sleeping_in_progress = false;
         rt.probe_sent_at = None;
         (s.manager.active_tab() == Some(tab_id), s.main_hwnd)
@@ -445,7 +748,6 @@ pub fn tick_sleep_check() {
                     to_probe.push(browser);
                 }
                 Some(sent) if now.saturating_duration_since(sent) >= Duration::from_secs(3) => {
-                    // Page did not respond to JS probe (e.g. about:blank or busy); sleep with scroll_y = 0.
                     to_sleep_now.push(id);
                 }
                 Some(_) => {}
@@ -514,6 +816,7 @@ pub fn handle_browser_closed(tab_id: TabId) {
         {
             rt.browser = None;
             rt.hwnd = None;
+            rt.dev_tools_reg = None;
             rt.is_loading = false;
             rt.can_go_back = false;
             rt.can_go_forward = false;
@@ -600,8 +903,6 @@ pub fn handle_do_close(tab_id: TabId, browser: Option<&mut Browser>) -> i32 {
         return 0;
     }
 
-    // Closing or sleeping an individual tab: destroy only its child HWND so CEF
-    // does not send WM_CLOSE to the main top-level window.
     let child_hwnd: HWND = browser
         .and_then(|b| b.host())
         .map(|h| h.window_handle().0.cast())

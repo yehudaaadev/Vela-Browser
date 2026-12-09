@@ -7,18 +7,23 @@ use windows_sys::Win32::{
         CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
         DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_NORMAL, HBRUSH, OUT_DEFAULT_PRECIS,
     },
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+    },
     UI::{
         Controls::EM_SETSEL,
         Input::KeyboardAndMouse::{
-            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_L, VK_P,
-            VK_RETURN, VK_SHIFT, VK_T, VK_W,
+            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_K, VK_L,
+            VK_P, VK_RETURN, VK_SHIFT, VK_T, VK_W,
         },
         WindowsAndMessaging::{
             BN_CLICKED, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW,
             DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW,
-            MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOW, SendMessageW, SetTimer,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, KillTimer, LoadCursorW,
+            MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+            MessageBoxW, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOW, SendMessageW, SetTimer,
             SetWindowLongPtrW, SetWindowTextW, ShowWindow, WM_CHAR, WM_CLOSE, WM_COMMAND,
             WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW,
             WNDPROC, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
@@ -43,6 +48,10 @@ const ID_ADDR_BAR: u16 = 1004;
 const ID_BTN_NEW_TAB: u16 = 1005;
 const ID_BTN_PIN: u16 = 1006;
 const ID_BTN_SHIELD: u16 = 1007;
+const ID_BTN_SHARE_AI: u16 = 1008;
+const ID_BTN_AGENT: u16 = 1009;
+const ID_BTN_COPY_TOKEN: u16 = 1010;
+const ID_BTN_AUDIT: u16 = 1011;
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
 const ID_TAB_CLOSE_BASE: u16 = 3000;
@@ -50,6 +59,7 @@ const TAB_ID_STRIDE: u16 = 1000;
 
 const TIMER_SLEEP_CHECK: usize = 1;
 const SLEEP_CHECK_INTERVAL_MS: u32 = 5000;
+const CF_UNICODETEXT: u32 = 13;
 
 thread_local! {
     static ORIG_EDIT_WNDPROC: Cell<Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>> = const { Cell::new(None) };
@@ -85,8 +95,8 @@ pub fn create_main_window() {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1200,
-            800,
+            1280,
+            820,
             ptr::null_mut(),
             ptr::null_mut(),
             hinstance,
@@ -118,12 +128,64 @@ pub fn destroy_child_window(hwnd: HWND) {
     }
 }
 
+/// Native Win32 confirmation dialog for sensitive agent actions (unspoofable by web content).
+pub fn show_confirm_dialog(title: &str, prompt: &str) -> bool {
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    let title_w = to_wide(title);
+    let prompt_w = to_wide(prompt);
+    let res = unsafe {
+        MessageBoxW(
+            owner,
+            prompt_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    res == IDYES
+}
+
+pub fn show_info_dialog(title: &str, body: &str) {
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    let title_w = to_wide(title);
+    let body_w = to_wide(body);
+    unsafe {
+        MessageBoxW(
+            owner,
+            body_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+pub fn copy_text_to_clipboard(text: &str) {
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    let wide = to_wide(text);
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !hmem.is_null() {
+            let locked = GlobalLock(hmem);
+            if !locked.is_null() {
+                ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), locked.cast::<u8>(), bytes);
+                GlobalUnlock(hmem);
+                let _ = SetClipboardData(CF_UNICODETEXT, hmem);
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
 pub fn browser_bounds(main_hwnd: HWND) -> Rect {
     let mut rc = RECT {
         left: 0,
         top: 0,
-        right: 1200,
-        bottom: 800,
+        right: 1280,
+        bottom: 820,
     };
     if !main_hwnd.is_null() {
         unsafe {
@@ -200,18 +262,22 @@ pub fn sync_nav_buttons() {
         reload_hwnd,
         pin_hwnd,
         shield_hwnd,
+        share_hwnd,
+        agent_hwnd,
+        tok_hwnd,
         can_back,
         can_fwd,
         is_loading,
         is_pinned,
+        is_agent_tab,
         blocked_count,
         active_url,
     ) = tabs::with_state(|s| {
         let active_id = s.manager.active_tab();
-        let (b, f, l) = active_id
+        let (b, f, l, ai) = active_id
             .and_then(|id| s.runtime.get(&id))
-            .map(|r| (r.can_go_back, r.can_go_forward, r.is_loading))
-            .unwrap_or((false, false, false));
+            .map(|r| (r.can_go_back, r.can_go_forward, r.is_loading, r.agent_controlled))
+            .unwrap_or((false, false, false, false));
         let (pinned, blocked, url) = active_id
             .and_then(|id| s.manager.get(id))
             .map(|t| (t.pinned, t.blocked_count, t.url.clone()))
@@ -222,16 +288,21 @@ pub fn sync_nav_buttons() {
             s.toolbar.reload,
             s.toolbar.pin,
             s.toolbar.shield,
+            s.toolbar.share_ai,
+            s.toolbar.agent,
+            s.toolbar.copy_token,
             b,
             f,
             l,
             pinned,
+            ai,
             blocked,
             url,
         )
     });
 
     let shield_label = format_shield_label(&active_url, blocked_count);
+    let agent_on = tabs::is_agent_running();
 
     unsafe {
         if !back_hwnd.is_null() {
@@ -251,6 +322,17 @@ pub fn sync_nav_buttons() {
         if !shield_hwnd.is_null() {
             let label = to_wide(&shield_label);
             SetWindowTextW(shield_hwnd, label.as_ptr());
+        }
+        if !share_hwnd.is_null() {
+            let label = to_wide(if is_agent_tab { "[AI]" } else { "Share" });
+            SetWindowTextW(share_hwnd, label.as_ptr());
+        }
+        if !agent_hwnd.is_null() {
+            let label = to_wide(if agent_on { "Kill AI" } else { "AI:OFF" });
+            SetWindowTextW(agent_hwnd, label.as_ptr());
+        }
+        if !tok_hwnd.is_null() {
+            EnableWindow(tok_hwnd, i32::from(agent_on));
         }
     }
 }
@@ -277,16 +359,18 @@ pub fn sync_tab_bar() {
     let (main_hwnd, font, old_widgets, tabs_snapshot, active_tab, new_tab_btn) =
         tabs::with_state_mut(|s| {
             let old = std::mem::take(&mut s.tab_widgets);
-            let snapshot: Vec<(TabId, String, bool, bool)> = s
+            let snapshot: Vec<(TabId, String, bool, bool, bool)> = s
                 .manager
                 .tabs()
                 .iter()
                 .map(|t| {
+                    let is_ai = s.runtime.get(&t.id).is_some_and(|r| r.agent_controlled);
                     (
                         t.id,
                         t.title.clone(),
                         t.pinned,
                         t.sleep_state == TabSleepState::Slept,
+                        is_ai,
                     )
                 })
                 .collect();
@@ -318,8 +402,8 @@ pub fn sync_tab_bar() {
     let mut rc = RECT {
         left: 0,
         top: 0,
-        right: 1200,
-        bottom: 800,
+        right: 1280,
+        bottom: 820,
     };
     unsafe {
         GetClientRect(main_hwnd, &mut rc);
@@ -330,20 +414,20 @@ pub fn sync_tab_bar() {
     let margin = 4;
     let max_tabs_width = (width - new_btn_w - margin * 2).max(100);
     let count = tabs_snapshot.len().max(1) as i32;
-    let tab_slot_w = (max_tabs_width / count).clamp(72, 200);
+    let tab_slot_w = (max_tabs_width / count).clamp(72, 210);
 
     let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
     let btn_class = to_wide("BUTTON");
     let mut new_widgets = Vec::with_capacity(tabs_snapshot.len());
     let mut x = margin;
 
-    for (idx, (tab_id, title, is_pinned, is_slept)) in tabs_snapshot.iter().enumerate() {
+    for (idx, (tab_id, title, is_pinned, is_slept, is_ai)) in tabs_snapshot.iter().enumerate() {
         if idx as u16 >= TAB_ID_STRIDE {
             break;
         }
         let is_active = active_tab == Some(*tab_id);
         let select_w = (tab_slot_w - close_w - 2).max(36);
-        let label = format_tab_label(title, is_active, *is_pinned, *is_slept);
+        let label = format_tab_label(title, is_active, *is_pinned, *is_slept, *is_ai);
         let label_w = to_wide(&label);
         let close_w_str = to_wide("x");
 
@@ -416,41 +500,68 @@ pub fn sync_tab_bar() {
     });
 }
 
-fn format_tab_label(title: &str, is_active: bool, is_pinned: bool, is_slept: bool) -> String {
+fn format_tab_label(
+    title: &str,
+    is_active: bool,
+    is_pinned: bool,
+    is_slept: bool,
+    is_ai: bool,
+) -> String {
     let trimmed = title.trim();
     let base = if trimmed.is_empty() { "New Tab" } else { trimmed };
-    let truncated: String = base.chars().take(18).collect();
-    let prefixed = match (is_pinned, is_slept) {
-        (true, _) => format!("* {truncated}"),
-        (false, true) => format!("(z) {truncated}"),
-        (false, false) => truncated,
-    };
+    let truncated: String = base.chars().take(16).collect();
+    let mut prefix = String::new();
+    if is_ai {
+        prefix.push_str("[AI] ");
+    }
+    if is_pinned {
+        prefix.push_str("* ");
+    } else if is_slept {
+        prefix.push_str("(z) ");
+    }
+    let body = format!("{prefix}{truncated}");
     if is_active {
-        format!("[{prefixed}]")
+        format!("[{body}]")
     } else {
-        prefixed
+        body
     }
 }
 
 fn layout_chrome_and_browser() {
-    let (main_hwnd, back, forward, reload, address, pin, shield, active_child) =
-        tabs::with_state(|s| {
-            let child = s
-                .manager
-                .active_tab()
-                .and_then(|id| s.runtime.get(&id))
-                .and_then(|r| r.hwnd);
-            (
-                s.main_hwnd,
-                s.toolbar.back,
-                s.toolbar.forward,
-                s.toolbar.reload,
-                s.toolbar.address,
-                s.toolbar.pin,
-                s.toolbar.shield,
-                child,
-            )
-        });
+    let (
+        main_hwnd,
+        back,
+        forward,
+        reload,
+        address,
+        pin,
+        shield,
+        share_ai,
+        agent,
+        copy_token,
+        audit,
+        active_child,
+    ) = tabs::with_state(|s| {
+        let child = s
+            .manager
+            .active_tab()
+            .and_then(|id| s.runtime.get(&id))
+            .and_then(|r| r.hwnd);
+        (
+            s.main_hwnd,
+            s.toolbar.back,
+            s.toolbar.forward,
+            s.toolbar.reload,
+            s.toolbar.address,
+            s.toolbar.pin,
+            s.toolbar.shield,
+            s.toolbar.share_ai,
+            s.toolbar.agent,
+            s.toolbar.copy_token,
+            s.toolbar.audit,
+            child,
+        )
+    });
 
     if main_hwnd.is_null() {
         return;
@@ -459,24 +570,29 @@ fn layout_chrome_and_browser() {
     let mut rc = RECT {
         left: 0,
         top: 0,
-        right: 1200,
-        bottom: 800,
+        right: 1280,
+        bottom: 820,
     };
     unsafe {
         GetClientRect(main_hwnd, &mut rc);
     }
-    let width = (rc.right - rc.left).max(280);
+    let width = (rc.right - rc.left).max(460);
     let height = (rc.bottom - rc.top).max(CHROME_HEIGHT + 1);
 
     let nav_y = TAB_BAR_HEIGHT + 4;
     let nav_h = NAV_BAR_HEIGHT - 8;
-    let btn_w = 32;
-    let pin_w = 48;
-    let shield_w = 82;
+    let btn_w = 30;
+    let pin_w = 44;
+    let shield_w = 72;
+    let share_w = 48;
+    let agent_w = 56;
+    let tok_w = 38;
+    let audit_w = 38;
     let gap = 4;
     let mut x = 6;
 
-    let right_controls_w = pin_w + gap + shield_w + 8;
+    let right_controls_w =
+        pin_w + gap + shield_w + gap + share_w + gap + agent_w + gap + tok_w + gap + audit_w + 8;
     let addr_w = (width - (x + (btn_w + gap) * 3 + 2) - right_controls_w - gap).max(80);
 
     unsafe {
@@ -495,13 +611,19 @@ fn layout_chrome_and_browser() {
         if !address.is_null() {
             MoveWindow(address, x, nav_y, addr_w, nav_h, 1);
         }
-        let pin_x = x + addr_w + gap;
-        if !pin.is_null() {
-            MoveWindow(pin, pin_x, nav_y, pin_w, nav_h, 1);
-        }
-        let shield_x = pin_x + pin_w + gap;
-        if !shield.is_null() {
-            MoveWindow(shield, shield_x, nav_y, shield_w, nav_h, 1);
+        x += addr_w + gap;
+        for (h, w) in [
+            (pin, pin_w),
+            (shield, shield_w),
+            (share_ai, share_w),
+            (agent, agent_w),
+            (copy_token, tok_w),
+            (audit, audit_w),
+        ] {
+            if !h.is_null() {
+                MoveWindow(h, x, nav_y, w, nav_h, 1);
+            }
+            x += w + gap;
         }
         if let Some(child) = active_child
             && !child.is_null()
@@ -547,6 +669,10 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_BTN_NEW_TAB => tabs::open_new_tab(None),
                     ID_BTN_PIN => tabs::toggle_pin_active(),
                     ID_BTN_SHIELD => tabs::toggle_allowlist_active(),
+                    ID_BTN_SHARE_AI => tabs::toggle_share_active_tab(),
+                    ID_BTN_AGENT => tabs::toggle_agent_server(),
+                    ID_BTN_COPY_TOKEN => tabs::copy_agent_token_to_clipboard(),
+                    ID_BTN_AUDIT => tabs::show_audit_log_dialog(),
                     id if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&id) => {
                         let idx = (id - ID_TAB_SELECT_BASE) as usize;
                         let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
@@ -573,6 +699,7 @@ unsafe extern "system" fn main_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
+            tabs::kill_agent_server();
             if tabs::request_close_all() {
                 let has_live = tabs::has_live_browsers();
                 unsafe { DestroyWindow(hwnd) };
@@ -660,6 +787,10 @@ fn create_toolbar_controls(parent: HWND) {
     let new_tab = create_btn("+", ID_BTN_NEW_TAB);
     let pin = create_btn("Pin", ID_BTN_PIN);
     let shield = create_btn("Blk: 0", ID_BTN_SHIELD);
+    let share_ai = create_btn("Share", ID_BTN_SHARE_AI);
+    let agent = create_btn("AI:OFF", ID_BTN_AGENT);
+    let copy_token = create_btn("Tok", ID_BTN_COPY_TOKEN);
+    let audit = create_btn("Log", ID_BTN_AUDIT);
 
     let empty = to_wide("");
     let address = unsafe {
@@ -699,6 +830,10 @@ fn create_toolbar_controls(parent: HWND) {
         s.toolbar.address = address;
         s.toolbar.pin = pin;
         s.toolbar.shield = shield;
+        s.toolbar.share_ai = share_ai;
+        s.toolbar.agent = agent;
+        s.toolbar.copy_token = copy_token;
+        s.toolbar.audit = audit;
         s.toolbar.new_tab = new_tab;
         s.toolbar.font = font as isize;
     });
@@ -728,7 +863,6 @@ unsafe extern "system" fn address_edit_proc(
             return 0;
         }
     } else if msg == WM_CHAR && (wparam & 0xFFFF) as u16 == VK_RETURN {
-        // Suppress the default edit-control beep on Enter.
         return 0;
     }
 
@@ -753,6 +887,10 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
             }
             VK_P => {
                 tabs::toggle_pin_active();
+                true
+            }
+            VK_K => {
+                tabs::kill_agent_server();
                 true
             }
             _ => false,

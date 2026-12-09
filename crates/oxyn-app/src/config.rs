@@ -1,12 +1,13 @@
 use std::{env, fs, path::PathBuf};
 
+use oxyn_agent::DEFAULT_AGENT_PORT;
 use oxyn_tabs::DEFAULT_SLEEP_TIMEOUT_SECS;
 
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q={query}";
 pub const NEWTAB_URL: &str = "oxyn://newtab";
 
 /// Offline start page using a data URI so startup performs zero network calls.
-pub const START_PAGE_URL: &str = "data:text/html;charset=utf-8,%3C!DOCTYPE%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3EOxyn%3C%2Ftitle%3E%3Cstyle%3Ebody%7Bfont-family%3A'Segoe%20UI'%2Csans-serif%3Bbackground%3A%23111418%3Bcolor%3A%23e6edf3%3Bdisplay%3Aflex%3Balign-items%3Acenter%3Bjustify-content%3Acenter%3Bheight%3A100vh%3Bmargin%3A0%3B%7D.box%7Bmax-width%3A520px%3Bpadding%3A32px%3Bborder%3A1px%20solid%20%232b313a%3Bborder-radius%3A10px%3Bbackground%3A%23181c22%3B%7Dh1%7Bmargin%3A0%200%208px%3Bfont-size%3A26px%3B%7Dp%7Bmargin%3A6px%200%3Bcolor%3A%239da7b3%3Bline-height%3A1.5%3B%7Dcode%7Bbackground%3A%2322272f%3Bpadding%3A2px%206px%3Bborder-radius%3A4px%3Bcolor%3A%23e6edf3%3B%7D%3C%2Fstyle%3E%3C%2Fhead%3E%3Cbody%3E%3Cdiv%20class%3D%22box%22%3E%3Ch1%3EOxyn%3C%2Fh1%3E%3Cp%3EAd-free%2C%20memory-efficient%20desktop%20browser.%20Enter%20a%20URL%20or%20search%20query%20above.%3C%2Fp%3E%3Cp%3EShortcuts%3A%20%3Ccode%3ECtrl%2BT%3C%2Fcode%3E%20new%20tab%2C%20%3Ccode%3ECtrl%2BW%3C%2Fcode%3E%20close%20tab%2C%20%3Ccode%3ECtrl%2BL%3C%2Fcode%3E%20address%20bar%2C%20%3Ccode%3EF5%3C%2Fcode%3E%20reload.%3C%2Fp%3E%3C%2Fdiv%3E%3C%2Fbody%3E%3C%2Fhtml%3E";
+pub const START_PAGE_URL: &str = "data:text/html;charset=utf-8,%3C!DOCTYPE%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3EOxyn%3C%2Ftitle%3E%3Cstyle%3Ebody%7Bfont-family%3A'Segoe%20UI'%2Csans-serif%3Bbackground%3A%23111418%3Bcolor%3A%23e6edf3%3Bdisplay%3Aflex%3Balign-items%3Acenter%3Bjustify-content%3Acenter%3Bheight%3A100vh%3Bmargin%3A0%3B%7D.box%7Bmax-width%3A520px%3Bpadding%3A32px%3Bborder%3A1px%20solid%20%232b313a%3Bborder-radius%3A10px%3Bbackground%3A%23181c22%3B%7Dh1%7Bmargin%3A0%200%208px%3Bfont-size%3A26px%3B%7Dp%7Bmargin%3A6px%200%3Bcolor%3A%239da7b3%3Bline-height%3A1.5%3B%7Dcode%7Bbackground%3A%2322272f%3Bpadding%3A2px%206px%3Bborder-radius%3A4px%3Bcolor%3A%23e6edf3%3B%7D%3C%2Fstyle%3E%3C%2Fhead%3E%3Cbody%3E%3Cdiv%20class%3D%22box%22%3E%3Ch1%3EOxyn%3C%2Fh1%3E%3Cp%3EAd-free%2C%20memory-efficient%2C%20agent-ready%20desktop%20browser.%20Enter%20a%20URL%20or%20search%20query%20above.%3C%2Fp%3E%3Cp%3EShortcuts%3A%20%3Ccode%3ECtrl%2BT%3C%2Fcode%3E%20new%20tab%2C%20%3Ccode%3ECtrl%2BW%3C%2Fcode%3E%20close%20tab%2C%20%3Ccode%3ECtrl%2BL%3C%2Fcode%3E%20address%20bar%2C%20%3Ccode%3ECtrl%2BShift%2BK%3C%2Fcode%3E%20kill%20AI.%3C%2Fp%3E%3C%2Fdiv%3E%3C%2Fbody%3E%3C%2Fhtml%3E";
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -16,6 +17,12 @@ pub struct AppConfig {
     pub adblock_enabled: bool,
     pub allowlist: Vec<String>,
     pub update_filters: bool,
+    pub agent_enabled: bool,
+    pub agent_port: u16,
+    pub agent_allow_screenshot: bool,
+    pub agent_allowed_domains: Vec<String>,
+    pub agent_denied_domains: Vec<String>,
+    pub show_audit_log: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +31,11 @@ pub struct PersistedConfig {
     pub sleep_timeout_secs: u64,
     pub adblock_enabled: bool,
     pub allowlist: Vec<String>,
+    pub agent_enabled: bool,
+    pub agent_port: u16,
+    pub agent_allow_screenshot: bool,
+    pub agent_allowed_domains: Vec<String>,
+    pub agent_denied_domains: Vec<String>,
 }
 
 impl Default for PersistedConfig {
@@ -33,6 +45,11 @@ impl Default for PersistedConfig {
             sleep_timeout_secs: DEFAULT_SLEEP_TIMEOUT_SECS,
             adblock_enabled: true,
             allowlist: Vec::new(),
+            agent_enabled: false,
+            agent_port: DEFAULT_AGENT_PORT,
+            agent_allow_screenshot: false,
+            agent_allowed_domains: Vec::new(),
+            agent_denied_domains: Vec::new(),
         }
     }
 }
@@ -47,8 +64,14 @@ impl AppConfig {
         let mut sleep_timeout_secs = persisted.sleep_timeout_secs;
         let mut adblock_enabled = persisted.adblock_enabled;
         let allowlist = persisted.allowlist;
+        let mut agent_enabled = persisted.agent_enabled;
+        let mut agent_port = persisted.agent_port;
+        let mut agent_allow_screenshot = persisted.agent_allow_screenshot;
+        let agent_allowed_domains = persisted.agent_allowed_domains;
+        let agent_denied_domains = persisted.agent_denied_domains;
         let mut start_urls: Vec<String> = Vec::new();
         let mut update_filters = false;
+        let mut show_audit_log = false;
 
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -84,6 +107,21 @@ impl AppConfig {
                 sleep_timeout_secs = secs;
             } else if arg == "--update-filters" {
                 update_filters = true;
+            } else if arg == "--enable-agent" {
+                agent_enabled = true;
+            } else if let Some(val) = arg.strip_prefix("--agent-port=") {
+                if let Ok(p) = val.trim().parse::<u16>() {
+                    agent_port = p;
+                }
+            } else if arg == "--agent-port"
+                && let Some(val) = args.next()
+                && let Ok(p) = val.trim().parse::<u16>()
+            {
+                agent_port = p;
+            } else if arg == "--agent-allow-screenshot" {
+                agent_allow_screenshot = true;
+            } else if arg == "--show-audit-log" {
+                show_audit_log = true;
             }
         }
 
@@ -94,15 +132,26 @@ impl AppConfig {
             adblock_enabled,
             allowlist,
             update_filters,
+            agent_enabled,
+            agent_port,
+            agent_allow_screenshot,
+            agent_allowed_domains,
+            agent_denied_domains,
+            show_audit_log,
         }
     }
 
-    pub fn to_persisted(&self, allowlist: Vec<String>) -> PersistedConfig {
+    pub fn to_persisted(&self) -> PersistedConfig {
         PersistedConfig {
             search_engine: self.search_engine_template.clone(),
             sleep_timeout_secs: self.sleep_timeout_secs,
             adblock_enabled: self.adblock_enabled,
-            allowlist,
+            allowlist: self.allowlist.clone(),
+            agent_enabled: self.agent_enabled,
+            agent_port: self.agent_port,
+            agent_allow_screenshot: self.agent_allow_screenshot,
+            agent_allowed_domains: self.agent_allowed_domains.clone(),
+            agent_denied_domains: self.agent_denied_domains.clone(),
         }
     }
 }
@@ -139,6 +188,16 @@ pub fn config_file_path() -> PathBuf {
 
 pub fn filters_dir() -> PathBuf {
     oxyn_data_root().join("filters")
+}
+
+pub fn audit_log_path() -> PathBuf {
+    if let Ok(val) = env::var("OXYN_AUDIT_LOG_PATH") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    oxyn_data_root().join("agent-audit.log")
 }
 
 pub fn load_persisted_config(path: &std::path::Path) -> PersistedConfig {
@@ -190,6 +249,31 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.allowlist = list;
                 }
             }
+            "agent_enabled" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.agent_enabled = b;
+                }
+            }
+            "agent_port" => {
+                if let Ok(p) = val.parse::<u16>() {
+                    cfg.agent_port = p;
+                }
+            }
+            "agent_allow_screenshot" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.agent_allow_screenshot = b;
+                }
+            }
+            "agent_allowed_domains" => {
+                if let Some(list) = parse_toml_string_array(val) {
+                    cfg.agent_allowed_domains = list;
+                }
+            }
+            "agent_denied_domains" => {
+                if let Some(list) = parse_toml_string_array(val) {
+                    cfg.agent_denied_domains = list;
+                }
+            }
             _ => {}
         }
     }
@@ -197,22 +281,35 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
 }
 
 pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
-    let allowlist_items: Vec<String> = cfg
-        .allowlist
-        .iter()
-        .map(|h| format!("\"{}\"", escape_toml_str(h)))
-        .collect();
     format!(
         "# Oxyn browser configuration\n\
          search_engine = \"{}\"\n\
          sleep_timeout_secs = {}\n\
          adblock_enabled = {}\n\
-         allowlist = [{}]\n",
+         allowlist = [{}]\n\
+         agent_enabled = {}\n\
+         agent_port = {}\n\
+         agent_allow_screenshot = {}\n\
+         agent_allowed_domains = [{}]\n\
+         agent_denied_domains = [{}]\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.adblock_enabled,
-        allowlist_items.join(", ")
+        format_toml_array(&cfg.allowlist),
+        cfg.agent_enabled,
+        cfg.agent_port,
+        cfg.agent_allow_screenshot,
+        format_toml_array(&cfg.agent_allowed_domains),
+        format_toml_array(&cfg.agent_denied_domains),
     )
+}
+
+fn format_toml_array(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|h| format!("\"{}\"", escape_toml_str(h)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn escape_toml_str(s: &str) -> String {
@@ -249,11 +346,6 @@ pub fn display_url_for_address_bar(url: &str) -> &str {
     if is_start_page_url(url) { "" } else { url }
 }
 
-/// Resolves raw address-bar text into a navigable URL.
-///
-/// Explicit schemes (`http://`, `https://`, `about:`, `file://`, `data:`) are
-/// preserved. Bare hostnames, `localhost`, and IPv4 addresses receive an
-/// inferred scheme; everything else is formatted using `search_template`.
 pub fn resolve_address_input(input: &str, search_template: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(NEWTAB_URL) {
@@ -395,7 +487,12 @@ mod tests {
             search_engine: "https://kagi.com/search?q={query}".to_string(),
             sleep_timeout_secs: 180,
             adblock_enabled: false,
-            allowlist: vec!["example.com".to_string(), "news.ycombinator.com".to_string()],
+            allowlist: vec!["example.com".to_string()],
+            agent_enabled: true,
+            agent_port: 43200,
+            agent_allow_screenshot: true,
+            agent_allowed_domains: vec!["en.wikipedia.org".to_string()],
+            agent_denied_domains: vec!["bank.example".to_string()],
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

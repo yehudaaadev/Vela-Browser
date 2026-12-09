@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_bridge;
+mod cdp;
 mod cef_app;
 mod config;
 mod tabs;
@@ -53,6 +55,14 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
 
+    if cfg.show_audit_log {
+        let logger = oxyn_agent::AuditLogger::new(config::audit_log_path());
+        for line in logger.read_recent(100) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+
     let mut adblock_engine =
         oxyn_adblock::AdblockEngine::from_bundled_and_override(Some(&config::filters_dir()));
     adblock_engine.set_enabled(cfg.adblock_enabled);
@@ -84,6 +94,7 @@ fn main() -> Result<(), String> {
     }
 
     run_message_loop();
+    tabs::kill_agent_server();
     shutdown();
     Ok(())
 }
