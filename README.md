@@ -157,42 +157,48 @@ agent_denied_domains = []
 
 ## Local MCP Agent Demo
 
-1. Start Oxyn (`cargo run -p oxyn-app`) and click **AI:OFF** in the toolbar (it changes to **Kill AI**), or launch with `--enable-agent`.
-2. Click **Tok** to copy the per-session bearer token to the clipboard.
-3. Connect any Streamable HTTP MCP client to `http://127.0.0.1:43117/mcp` with header `Authorization: Bearer <token>`, or test directly from PowerShell:
+1. Build and run the sandboxed bundle (`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bundle-release.ps1`, then launch `target\release\bundle\oxyn-app.exe`), and click **AI:OFF** in the toolbar (it changes to **Kill AI**) or launch with `--enable-agent`.
+2. Read the per-session bearer token from `%LOCALAPPDATA%\Oxyn\agent-session.token` (NTFS-restricted to the current user, regenerated every session, deleted on shutdown/kill switch), or click **Tok** to copy it to the clipboard (auto-clears after 30 seconds if unchanged).
+3. Connect any Streamable HTTP MCP client to `http://127.0.0.1:43117/mcp` with header `Authorization: Bearer <token>` (stdio MCP transport is noted as a future item):
    ```powershell
-   $token = (Get-Clipboard -Raw).Trim()
+   $token = (Get-Content "$env:LOCALAPPDATA\Oxyn\agent-session.token" -Raw).Trim()
    $h = @{ Authorization = "Bearer $token"; Accept = "application/json, text/event-stream" }
    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:43117/mcp" -Headers $h -ContentType "application/json" `
      -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
    ```
-4. Call `tabs.open` (unapproved domains prompt a native Windows confirmation dialog), `page.snapshot`, `page.click`, and `page.type`. Click **Log** to inspect the local audit log, or press `Ctrl+Shift+K` / click **Kill AI** to stop the server and revoke the token immediately.
+4. Run the automated end-to-end verification suite (real MCP Streamable HTTP client + local test page + automated Win32 native dialog clicks):
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-agent.ps1
+   ```
+5. Click **Settings** to manage adblock, per-site allowlist, sleep timeout, agent server toggle, and agent Always-Allow domains, or click **Log** to inspect the local audit log. Press `Ctrl+Shift+K` / click **Kill AI** to stop the server, revoke the token, and delete the token file immediately.
 
 ## Memory Comparison (10 Tabs)
 
 Run the reproducible 10-tab benchmark (The Guardian, BBC News, W3Schools, Forbes,
-IGN, TechCrunch, The Verge, Wikipedia, GitHub `cef-rs`, Hacker News):
+IGN, TechCrunch, The Verge, Wikipedia, GitHub `cef-rs`, Hacker News) across Oxyn
+(3 scenarios) and installed Chromium browsers (Chrome / Brave):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\measure-memory.ps1
 ```
 
-Measured on Windows 11 x64 (`target\debug\oxyn-app.exe`, `2026-12-09`, `--sleep-timeout=30`,
-measured 20s after launch before sleeping and +25s after 9 idle background tabs slept):
+Measured on `2026-12-09` with `target\release\bundle\oxyn-app.exe` (Windows CEF sandbox ACTIVE):
+- **Machine**: Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz, 15.8 GB RAM, Windows 11 Pro (10.0.26300)
+- **Method**: Same 10 URLs launched into fresh isolated profiles (`--user-data-dir` / `OXYN_USER_DATA_DIR`), measured 20s after launch; Oxyn scenario (c) uses `--sleep-timeout=30` and is measured again +25s later after 9 idle background tabs sleep. Process tree memory is summed across all browser/renderer/GPU/utility processes belonging to each isolated profile (`PrivateMemorySize64` and `WorkingSet64`).
+- **Adblock engine startup (release)**: `114 ms` cold compile -> `10 ms` warm cached load from `engine-cache.dat`.
 
-| Mode (10 tabs) | Oxyn Processes | Total Working Set | Total Private Memory |
+| Browser / Scenario (10 tabs) | Processes | Total Private Memory | Total Working Set |
 | --- | ---: | ---: | ---: |
-| Baseline (adblock OFF, sleeping OFF) | 75 | 6,744.2 MB | 3,970.7 MB |
-| Adblock ON (before sleep, 10 tabs awake) | 18 | 2,111.7 MB | 1,307.4 MB |
-| Adblock ON + Sleeping tabs ON (9 tabs slept) | 8 | 945.4 MB | 542.7 MB |
+| Oxyn (a) awake, adblock OFF | 87 | 4,220.7 MB | 6,919.1 MB |
+| Google Chrome (fresh profile, no extensions) | 66 | 2,747.1 MB | 4,857.3 MB |
+| Oxyn (b) awake, adblock ON | 17 | 1,691.5 MB | 2,459.3 MB |
+| Oxyn (c) adblock ON + sleeping tabs (9 slept) | 8 | 497.1 MB | 861.1 MB |
 
-Notes on honesty and methodology:
-- `WorkingSet64` sums each process's working set and double-counts shared pages
-  such as `libcef.dll`; **Total Private Memory** (`PrivateMemorySize64`) is the
-  more accurate indicator of unshared RAM consumption.
-- Ad-heavy sites vary over time and by region; ad blocking accounts for the largest
-  drop because blocked third-party ad/tracker iframes never spawn extra site-isolated
-  renderer processes, and sleeping idle tabs frees the remaining background renderers.
+Notes on honesty and caveats:
+- Brave was not installed on the test machine and was skipped (`measure-memory.ps1` benchmarks Brave automatically when installed).
+- With adblock OFF, Oxyn uses more RAM than stock Chrome (`4,220.7 MB` vs `2,747.1 MB`) because stock Chrome applies built-in process-sharing and background throttling heuristics that unconfigured CEF does not.
+- `WorkingSet64` double-counts shared pages such as `libcef.dll`; **Total Private Memory** (`PrivateMemorySize64`) is the more accurate indicator of unshared RAM consumption.
+- Ad-heavy sites vary over time and by region; ad blocking accounts for the largest drop because blocked third-party ad/tracker iframes never spawn extra site-isolated renderer processes, and sleeping idle tabs frees the remaining background renderers.
 
 ## License and Attribution
 
