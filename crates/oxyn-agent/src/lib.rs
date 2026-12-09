@@ -15,8 +15,9 @@ pub mod snapshot;
 pub use audit::AuditLogger;
 pub use bridge::{AgentTabInfo, BrowserBridge, ConfirmDecision, ElementMetadata};
 pub use policy::{
-    DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy, PermissionDecision, classify_sensitive_click,
-    classify_sensitive_input,
+    BLOCKED_AGENT_DOWNLOAD_EXTENSIONS, DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy,
+    PermissionDecision, classify_sensitive_click, classify_sensitive_input,
+    extract_domain_from_url, format_download_size, is_blocked_agent_download,
 };
 pub use security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header};
 pub use server::{AgentServerConfig, AgentServerHandle, DEFAULT_AGENT_PORT, start_agent_server};

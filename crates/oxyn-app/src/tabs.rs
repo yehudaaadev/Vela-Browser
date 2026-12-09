@@ -559,6 +559,30 @@ pub fn resolve_snapshot_element(
     })
 }
 
+pub fn is_tab_agent_controlled(tab_id: TabId) -> bool {
+    with_state(|s| {
+        s.runtime
+            .get(&tab_id)
+            .is_some_and(|r| r.agent_controlled)
+    })
+}
+
+pub fn record_agent_audit(
+    tool: &str,
+    tab_id: Option<TabId>,
+    domain: &str,
+    decision: &str,
+    allowed: bool,
+) {
+    let logger = with_state(|s| s.agent_handle.as_ref().map(|h| h.audit_logger()));
+    let id_num = tab_id.map(|t| t.0);
+    if let Some(log) = logger {
+        log.record(tool, id_num, domain, decision, allowed);
+    } else {
+        AuditLogger::new(config::audit_log_path()).record(tool, id_num, domain, decision, allowed);
+    }
+}
+
 fn ensure_agent_controlled(tab_id: TabId) -> Result<(), String> {
     with_state(|s| {
         if s.manager.get(tab_id).is_none() {

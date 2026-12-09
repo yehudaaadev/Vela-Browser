@@ -9,6 +9,10 @@ use crate::bridge::ElementMetadata;
 
 pub const DEFAULT_ALLOW_ONCE_TTL_SECS: u64 = 60;
 
+pub const BLOCKED_AGENT_DOWNLOAD_EXTENSIONS: &[&str] = &[
+    ".exe", ".msi", ".bat", ".cmd", ".ps1", ".scr", ".dll", ".jar",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionDecision {
     Allow,
@@ -450,6 +454,51 @@ pub fn extract_domain_from_url(raw_url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Returns the matched blocked extension if an agent-triggered download targets an
+/// executable or installer file type (by suggested filename or URL path).
+pub fn is_blocked_agent_download(file_name: &str, url: &str) -> Option<&'static str> {
+    let clean_name = file_name
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_ascii_lowercase();
+    for ext in BLOCKED_AGENT_DOWNLOAD_EXTENSIONS {
+        if clean_name.ends_with(ext) {
+            return Some(ext);
+        }
+    }
+    if let Ok(parsed) = Url::parse(url) {
+        let path_lower = parsed
+            .path()
+            .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+            .to_ascii_lowercase();
+        for ext in BLOCKED_AGENT_DOWNLOAD_EXTENSIONS {
+            if path_lower.ends_with(ext) {
+                return Some(ext);
+            }
+        }
+    }
+    None
+}
+
+pub fn format_download_size(total_bytes: i64) -> String {
+    if total_bytes <= 0 {
+        return "unknown".to_string();
+    }
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = total_bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB ({total_bytes} bytes)", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB ({total_bytes} bytes)", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB ({total_bytes} bytes)", b / KB)
+    } else {
+        format!("{total_bytes} bytes")
+    }
+}
+
 pub fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
@@ -641,5 +690,42 @@ mod tests {
         assert!(!policy.has_valid_allow_once(action_b, t0 + Duration::from_secs(30)));
         assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(60)));
         assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn blocks_executable_agent_downloads_and_allows_non_executables() {
+        for ext in BLOCKED_AGENT_DOWNLOAD_EXTENSIONS {
+            let fname = format!("installer{ext}");
+            assert_eq!(
+                is_blocked_agent_download(&fname, "https://files.example/dl"),
+                Some(*ext),
+                "expected {fname} to be blocked"
+            );
+            let upper = format!("SETUP{}", ext.to_ascii_uppercase());
+            assert_eq!(
+                is_blocked_agent_download(&upper, "https://files.example/dl"),
+                Some(*ext),
+                "expected {upper} to be blocked"
+            );
+            let url = format!("https://files.example/releases/payload{ext}?v=1");
+            assert_eq!(
+                is_blocked_agent_download("download", &url),
+                Some(*ext),
+                "expected URL {url} to be blocked"
+            );
+        }
+
+        assert_eq!(
+            is_blocked_agent_download("report.pdf", "https://files.example/report.pdf"),
+            None
+        );
+        assert_eq!(
+            is_blocked_agent_download("data.csv", "https://files.example/export?id=42"),
+            None
+        );
+        assert_eq!(format_download_size(-1), "unknown");
+        assert_eq!(format_download_size(0), "unknown");
+        assert_eq!(format_download_size(512), "512 bytes");
+        assert!(format_download_size(2 * 1024 * 1024).starts_with("2.00 MB"));
     }
 }

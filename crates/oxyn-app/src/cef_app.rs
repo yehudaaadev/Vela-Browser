@@ -1,4 +1,8 @@
-use std::sync::{Arc, OnceLock, RwLock};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    sync::{Arc, OnceLock, RwLock},
+};
 
 use cef::*;
 use oxyn_adblock::AdblockEngine;
@@ -70,6 +74,10 @@ wrap_client! {
             Some(OxynDisplayHandler::new(self.tab_id))
         }
 
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(OxynDownloadHandler::new(self.tab_id))
+        }
+
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(OxynLifeSpanHandler::new(self.tab_id))
         }
@@ -80,6 +88,144 @@ wrap_client! {
 
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(OxynRequestHandler::new(self.tab_id))
+        }
+    }
+}
+
+thread_local! {
+    static CANCELLED_DOWNLOAD_IDS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+}
+
+wrap_download_handler! {
+    struct OxynDownloadHandler {
+        tab_id: TabId,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> ::std::os::raw::c_int {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            if !tabs::is_tab_agent_controlled(self.tab_id) {
+                return 0;
+            }
+
+            let Some(item) = download_item else {
+                tabs::record_agent_audit(
+                    "download.intercept",
+                    Some(self.tab_id),
+                    "",
+                    "cancelled_missing_item",
+                    false,
+                );
+                return 1;
+            };
+
+            let download_id = item.id();
+            let raw_suggested = suggested_name
+                .map(|s| s.to_string())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| CefString::from(&item.suggested_file_name()).to_string());
+            let file_name = if raw_suggested.trim().is_empty() {
+                "download".to_string()
+            } else {
+                raw_suggested
+            };
+            let url = {
+                let u = CefString::from(&item.url()).to_string();
+                if u.is_empty() {
+                    CefString::from(&item.original_url()).to_string()
+                } else {
+                    u
+                }
+            };
+            let domain = oxyn_agent::extract_domain_from_url(&url);
+            let size_label = oxyn_agent::format_download_size(item.total_bytes());
+
+            if let Some(ext) = oxyn_agent::is_blocked_agent_download(&file_name, &url) {
+                CANCELLED_DOWNLOAD_IDS.with(|set| {
+                    set.borrow_mut().insert(download_id);
+                });
+                tabs::record_agent_audit(
+                    "download.intercept",
+                    Some(self.tab_id),
+                    &domain,
+                    &format!("blocked_executable:{ext}:{file_name}"),
+                    false,
+                );
+                window::show_info_dialog(
+                    "Oxyn Download Blocked",
+                    &format!(
+                        "Blocked executable/installer download from AI-controlled tab.\n\n\
+                         File: {file_name}\n\
+                         Source domain: {domain}\n\
+                         Reason: '{ext}' files are blocked for agent-triggered downloads."
+                    ),
+                );
+                return 1;
+            }
+
+            if window::show_download_confirm_dialog(&file_name, &size_label, &domain) {
+                tabs::record_agent_audit(
+                    "download.intercept",
+                    Some(self.tab_id),
+                    &domain,
+                    &format!("confirmed_allow:{file_name}"),
+                    true,
+                );
+                if let Some(cb) = callback {
+                    let suggested = CefString::from(file_name.as_str());
+                    cb.cont(Some(&suggested), 1);
+                }
+            } else {
+                CANCELLED_DOWNLOAD_IDS.with(|set| {
+                    set.borrow_mut().insert(download_id);
+                });
+                tabs::record_agent_audit(
+                    "download.intercept",
+                    Some(self.tab_id),
+                    &domain,
+                    &format!("confirmed_deny:{file_name}"),
+                    false,
+                );
+            }
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else {
+                return;
+            };
+            let id = item.id();
+            let should_cancel = CANCELLED_DOWNLOAD_IDS.with(|set| set.borrow().contains(&id));
+            if should_cancel {
+                if let Some(cb) = callback {
+                    cb.cancel();
+                }
+                if item.is_canceled() != 0 || item.is_complete() != 0 {
+                    CANCELLED_DOWNLOAD_IDS.with(|set| {
+                        set.borrow_mut().remove(&id);
+                    });
+                }
+            }
         }
     }
 }

@@ -22,8 +22,9 @@ use windows_sys::Win32::{
             BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW,
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
             GWLP_WNDPROC, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL, IDOK,
-            IsDialogMessageW, KillTimer, LoadCursorW, MB_ICONINFORMATION, MB_OK, MSG, MessageBoxW,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL, IDOK, IDYES,
+            IsDialogMessageW, KillTimer, LoadCursorW, MB_DEFBUTTON2, MB_ICONINFORMATION,
+            MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, MessageBoxW,
             MoveWindow, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW,
             SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
             TranslateMessage, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_KEYDOWN,
@@ -397,6 +398,28 @@ unsafe extern "system" fn confirm_dialog_wndproc(
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+pub fn show_download_confirm_dialog(file_name: &str, size_label: &str, domain: &str) -> bool {
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    let title_w = to_wide("Oxyn Agent Download Confirmation");
+    let body = format!(
+        "An AI-controlled tab requested a file download.\n\n\
+         File: {file_name}\n\
+         Size: {size_label}\n\
+         Source domain: {domain}\n\n\
+         Allow this download? (Default: No)"
+    );
+    let body_w = to_wide(&body);
+    let res = unsafe {
+        MessageBoxW(
+            owner,
+            body_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    res == IDYES
 }
 
 pub fn show_info_dialog(title: &str, body: &str) {
