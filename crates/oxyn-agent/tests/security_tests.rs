@@ -88,6 +88,8 @@ impl BrowserBridge for MockBridge {
             label: "Password".into(),
             href: String::new(),
             page_url: "https://example.org/login".into(),
+            inside_form: true,
+            can_submit_form: false,
         })
     }
 

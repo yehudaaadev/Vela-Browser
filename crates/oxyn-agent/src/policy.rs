@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use url::Url;
 
+use crate::bridge::ElementMetadata;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionDecision {
     Allow,
@@ -55,6 +57,21 @@ impl DomainPolicy {
         }
     }
 
+    pub fn remove_allowed_domain(&mut self, domain: &str) {
+        let n = normalize_domain(domain);
+        self.allowed.remove(&n);
+    }
+
+    pub fn is_domain_trusted(&self, domain: &str) -> bool {
+        let n = normalize_domain(domain);
+        !n.is_empty() && self.allowed.contains(&n)
+    }
+
+    pub fn is_domain_denied(&self, domain: &str) -> bool {
+        let n = normalize_domain(domain);
+        !n.is_empty() && self.denied.contains(&n)
+    }
+
     pub fn allowed_domains(&self) -> Vec<String> {
         let mut out: Vec<String> = self.allowed.iter().cloned().collect();
         out.sort();
@@ -93,9 +110,138 @@ impl DomainPolicy {
             "Allow AI agent to navigate to new domain '{domain}'?\n\nURL: {raw_url}"
         ))
     }
+
+    /// Conservative click policy:
+    /// - Any download, form submission, or button/control that can submit a form ALWAYS requires confirmation.
+    /// - On an untrusted domain, any click requires confirmation.
+    /// - On a user-trusted domain, only simple navigation links (`<a>` with `href`, not inside a form, not sensitive) proceed without prompt.
+    pub fn evaluate_click(&self, meta: &ElementMetadata) -> PermissionDecision {
+        let domain = extract_domain_from_url(&meta.page_url);
+        if self.is_domain_denied(&domain) {
+            return PermissionDecision::Deny(format!(
+                "Domain '{domain}' is on the user's agent deny list"
+            ));
+        }
+
+        if let Some(reason) = classify_sensitive_click(
+            &meta.tag,
+            &meta.role,
+            &meta.label,
+            &meta.href,
+            &meta.page_url,
+        ) {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Sensitive click ({reason}) on '{domain}': {}",
+                meta.label
+            ));
+        }
+
+        if meta.inside_form || meta.can_submit_form {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Form or button action ('{}' <{}>) on '{domain}'",
+                meta.label, meta.tag
+            ));
+        }
+
+        let is_button_like = matches!(meta.tag.as_str(), "button" | "input" | "select")
+            || matches!(meta.role.as_str(), "button" | "menuitem" | "switch" | "checkbox" | "radio");
+        if is_button_like {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Interactive control click ('{}' <{}>) on '{domain}'",
+                meta.label, meta.tag
+            ));
+        }
+
+        if !self.is_domain_trusted(&domain) {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Click on untrusted domain '{domain}': '{}'",
+                meta.label
+            ));
+        }
+
+        let href_trimmed = meta.href.trim();
+        let href_lower = href_trimmed.to_ascii_lowercase();
+        if href_lower.starts_with("javascript:") || href_lower.starts_with("data:") {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Script/data link click ('{}') on '{domain}'",
+                meta.label
+            ));
+        }
+
+        let target_domain = if href_lower.starts_with("http://") || href_lower.starts_with("https://")
+        {
+            Some(extract_domain_from_url(href_trimmed))
+        } else if let Some(rest) = href_trimmed.strip_prefix("//") {
+            Some(extract_domain_from_url(&format!("https://{rest}")))
+        } else {
+            None
+        };
+        if let Some(ref td) = target_domain
+            && !td.is_empty()
+        {
+            if self.is_domain_denied(td) {
+                return PermissionDecision::Deny(format!(
+                    "Link target domain '{td}' is on the user's agent deny list"
+                ));
+            }
+            if td != &domain && !self.is_domain_trusted(td) {
+                return PermissionDecision::RequireConfirmation(format!(
+                    "Click navigates to untrusted domain '{td}': '{}'",
+                    meta.label
+                ));
+            }
+        }
+
+        let is_simple_link =
+            (meta.tag == "a" || meta.role == "link") && !href_trimmed.is_empty();
+        if is_simple_link {
+            PermissionDecision::Allow
+        } else {
+            PermissionDecision::RequireConfirmation(format!(
+                "Non-link click (<{}> '{}') on '{domain}'",
+                meta.tag, meta.label
+            ))
+        }
+    }
+
+    /// Conservative text-input policy:
+    /// - Password, email, payment, OTP, or address-like fields ALWAYS require confirmation.
+    /// - Any text input on a domain not yet trusted ALWAYS requires confirmation.
+    /// - Only non-sensitive fields (e.g. search) on user-trusted domains proceed without prompt.
+    pub fn evaluate_type(&self, meta: &ElementMetadata) -> PermissionDecision {
+        let domain = extract_domain_from_url(&meta.page_url);
+        if self.is_domain_denied(&domain) {
+            return PermissionDecision::Deny(format!(
+                "Domain '{domain}' is on the user's agent deny list"
+            ));
+        }
+
+        if let Some(reason) = classify_sensitive_input(
+            &meta.tag,
+            &meta.input_type,
+            &meta.autocomplete,
+            &meta.name,
+            &meta.id,
+            &meta.label,
+        ) {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Sensitive field input ({reason}) on '{domain}' (type='{}', label='{}')",
+                meta.input_type, meta.label
+            ));
+        }
+
+        if !self.is_domain_trusted(&domain) {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Text input on untrusted domain '{domain}' (field='{}')",
+                meta.label
+            ));
+        }
+
+        PermissionDecision::Allow
+    }
 }
 
-/// Checks whether typing into an element requires explicit user confirmation.
+/// Heuristic extra layer for sensitive input fields (password, email, payment, address, OTP).
 pub fn classify_sensitive_input(
     tag: &str,
     input_type: &str,
@@ -108,6 +254,9 @@ pub fn classify_sensitive_input(
     if t == "password" {
         return Some("password field");
     }
+    if t == "email" || t == "tel" {
+        return Some("email/phone field");
+    }
 
     let ac = autocomplete.trim().to_ascii_lowercase();
     if ac.contains("current-password")
@@ -118,6 +267,17 @@ pub fn classify_sensitive_input(
     }
     if ac.contains("cc-") {
         return Some("payment card field");
+    }
+    if ac.contains("email") {
+        return Some("email field");
+    }
+    if ac.contains("street-address")
+        || ac.contains("address-line")
+        || ac.contains("postal-code")
+        || ac.contains("country")
+        || ac.contains("tel")
+    {
+        return Some("address/contact field");
     }
 
     let combined = format!(
@@ -130,6 +290,11 @@ pub fn classify_sensitive_input(
     for kw in ["password", "passwd", "passcode", "otp", "2fa"] {
         if combined.contains(kw) {
             return Some("password/authentication field");
+        }
+    }
+    for kw in ["email", "e-mail"] {
+        if combined.contains(kw) {
+            return Some("email field");
         }
     }
     for kw in [
@@ -148,10 +313,24 @@ pub fn classify_sensitive_input(
             return Some("payment/billing field");
         }
     }
+    for kw in [
+        "address",
+        "street",
+        "postal",
+        "zipcode",
+        "zip_code",
+        "billing",
+        "shipping",
+        "phone",
+    ] {
+        if combined.contains(kw) {
+            return Some("address/contact field");
+        }
+    }
     None
 }
 
-/// Checks whether clicking an element looks like a login, checkout, or download action.
+/// Heuristic extra layer for sensitive click targets (downloads, payment, auth).
 pub fn classify_sensitive_click(
     tag: &str,
     role: &str,
@@ -165,6 +344,12 @@ pub fn classify_sensitive_click(
 
     if href_lower.ends_with(".exe")
         || href_lower.ends_with(".msi")
+        || href_lower.ends_with(".bat")
+        || href_lower.ends_with(".cmd")
+        || href_lower.ends_with(".ps1")
+        || href_lower.ends_with(".scr")
+        || href_lower.ends_with(".dll")
+        || href_lower.ends_with(".jar")
         || href_lower.ends_with(".zip")
         || href_lower.ends_with(".dmg")
         || label.contains("download")
@@ -210,6 +395,13 @@ pub fn classify_sensitive_click(
     None
 }
 
+pub fn extract_domain_from_url(raw_url: &str) -> String {
+    Url::parse(raw_url)
+        .ok()
+        .and_then(|u| u.host_str().map(normalize_domain))
+        .unwrap_or_default()
+}
+
 pub fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
@@ -217,6 +409,30 @@ pub fn normalize_domain(domain: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn elem(
+        tag: &str,
+        role: &str,
+        label: &str,
+        href: &str,
+        page_url: &str,
+        inside_form: bool,
+        can_submit_form: bool,
+    ) -> ElementMetadata {
+        ElementMetadata {
+            tag: tag.into(),
+            role: role.into(),
+            input_type: String::new(),
+            autocomplete: String::new(),
+            name: String::new(),
+            id: String::new(),
+            label: label.into(),
+            href: href.into(),
+            page_url: page_url.into(),
+            inside_form,
+            can_submit_form,
+        }
+    }
 
     #[test]
     fn domain_policy_enforces_allow_deny_and_schemes() {
@@ -245,51 +461,118 @@ mod tests {
     }
 
     #[test]
-    fn detects_sensitive_inputs_and_clicks() {
-        assert!(
-            classify_sensitive_input("input", "password", "", "pw", "", "Password").is_some()
-        );
-        assert!(
-            classify_sensitive_input("input", "text", "cc-number", "card", "", "Card").is_some()
-        );
-        assert!(
-            classify_sensitive_input("input", "text", "", "q", "search", "Search Wikipedia")
-                .is_none()
-        );
+    fn conservative_click_policy_table() {
+        let policy = DomainPolicy::new(["trusted.example"], ["blocked.example"]);
 
-        assert!(
-            classify_sensitive_click("button", "button", "Pay Now", "", "https://shop.example")
-                .is_some()
-        );
-        assert!(
-            classify_sensitive_click(
-                "button",
-                "button",
-                "Sign in",
-                "",
-                "https://example.com/login"
-            )
-            .is_some()
-        );
-        assert!(
-            classify_sensitive_click(
-                "a",
-                "link",
-                "Download installer",
-                "https://example.com/app.exe",
-                "https://example.com"
-            )
-            .is_some()
-        );
-        assert!(
-            classify_sensitive_click(
-                "a",
-                "link",
-                "Mozilla Public License",
-                "/wiki/Mozilla_Public_License",
-                "https://en.wikipedia.org/wiki/Rust"
-            )
-            .is_none()
-        );
+        let cases = [
+            // Simple link on trusted domain -> Allow
+            (
+                elem("a", "link", "Read article", "/wiki/Rust", "https://trusted.example/home", false, false),
+                true, // expect Allow
+            ),
+            // Simple link on untrusted domain -> RequireConfirmation
+            (
+                elem("a", "link", "Read article", "/wiki/Rust", "https://new.example/home", false, false),
+                false,
+            ),
+            // Neutral buttons inside forms on trusted domain -> RequireConfirmation
+            (
+                elem("button", "button", "Confirm", "", "https://trusted.example/app", true, true),
+                false,
+            ),
+            (
+                elem("button", "button", "Continue", "", "https://trusted.example/app", true, true),
+                false,
+            ),
+            (
+                elem("button", "button", "OK", "", "https://trusted.example/app", true, true),
+                false,
+            ),
+            (
+                elem("button", "button", "Place order", "", "https://trusted.example/app", true, true),
+                false,
+            ),
+            // Link inside a form -> RequireConfirmation
+            (
+                elem("a", "link", "Submit", "/go", "https://trusted.example/app", true, false),
+                false,
+            ),
+            // Standalone button outside form on trusted domain -> RequireConfirmation
+            (
+                elem("button", "button", "Apply", "", "https://trusted.example/app", false, true),
+                false,
+            ),
+            // Cross-domain link from trusted to untrusted -> RequireConfirmation
+            (
+                elem("a", "link", "External", "https://other.example/page", "https://trusted.example/home", false, false),
+                false,
+            ),
+            // javascript: link on trusted domain -> RequireConfirmation
+            (
+                elem("a", "link", "Action", "javascript:submitForm()", "https://trusted.example/home", false, false),
+                false,
+            ),
+        ];
+
+        for (meta, expect_allow) in cases {
+            let decision = policy.evaluate_click(&meta);
+            if expect_allow {
+                assert_eq!(decision, PermissionDecision::Allow, "expected Allow for {:?}", meta.label);
+            } else {
+                assert!(
+                    matches!(decision, PermissionDecision::RequireConfirmation(_)),
+                    "expected RequireConfirmation for {:?}, got {:?}",
+                    meta.label,
+                    decision
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn conservative_type_policy_table() {
+        let policy = DomainPolicy::new(["trusted.example"], ["blocked.example"]);
+
+        let mut search = elem("input", "textbox", "Search", "", "https://trusted.example/", true, false);
+        search.name = "q".into();
+        assert_eq!(policy.evaluate_type(&search), PermissionDecision::Allow);
+
+        // Normal field on untrusted domain prompts
+        let mut untrusted_search = search.clone();
+        untrusted_search.page_url = "https://untrusted.example/".into();
+        assert!(matches!(
+            policy.evaluate_type(&untrusted_search),
+            PermissionDecision::RequireConfirmation(_)
+        ));
+
+        // Password, email, payment, and address fields ALWAYS prompt even on trusted domain
+        let mut pw = search.clone();
+        pw.input_type = "password".into();
+        assert!(matches!(
+            policy.evaluate_type(&pw),
+            PermissionDecision::RequireConfirmation(_)
+        ));
+
+        let mut email = search.clone();
+        email.input_type = "email".into();
+        email.label = "Work email".into();
+        assert!(matches!(
+            policy.evaluate_type(&email),
+            PermissionDecision::RequireConfirmation(_)
+        ));
+
+        let mut addr = search.clone();
+        addr.autocomplete = "street-address".into();
+        assert!(matches!(
+            policy.evaluate_type(&addr),
+            PermissionDecision::RequireConfirmation(_)
+        ));
+
+        let mut card = search.clone();
+        card.autocomplete = "cc-number".into();
+        assert!(matches!(
+            policy.evaluate_type(&card),
+            PermissionDecision::RequireConfirmation(_)
+        ));
     }
 }

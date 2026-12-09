@@ -12,7 +12,7 @@ pub struct AgentTabInfo {
     pub pinned: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ElementMetadata {
     pub tag: String,
     pub role: String,
@@ -23,6 +23,8 @@ pub struct ElementMetadata {
     pub label: String,
     pub href: String,
     pub page_url: String,
+    pub inside_form: bool,
+    pub can_submit_form: bool,
 }
 
 /// Host browser operations implemented by `oxyn-app` via CEF `post_task(ThreadId::UI, ...)`

@@ -31,9 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     audit::AuditLogger,
     bridge::BrowserBridge,
-    policy::{
-        DomainPolicy, PermissionDecision, classify_sensitive_click, classify_sensitive_input,
-    },
+    policy::{DomainPolicy, PermissionDecision},
     security::{RateLimiter, SessionToken, validate_host_header, validate_origin_header},
 };
 
@@ -473,30 +471,37 @@ impl OxynMcpService {
         let res = tokio::task::spawn_blocking(move || {
             let meta = ctx.bridge.inspect_element(tab_id, &element_id)?;
             let domain = extract_domain(&meta.page_url);
-            if let Some(reason) = classify_sensitive_click(
-                &meta.tag,
-                &meta.role,
-                &meta.label,
-                &meta.href,
-                &meta.page_url,
-            ) {
-                let prompt = format!(
-                    "AI agent wants to click a sensitive control ({reason}) on '{domain}':\n\nElement: {} ({})\nLabel: {}",
-                    element_id, meta.tag, meta.label
-                );
-                if !ctx
-                    .bridge
-                    .confirm_sensitive_action("Oxyn Sensitive Action Confirmation", &prompt)
-                {
+            let decision = ctx
+                .policy
+                .read()
+                .map(|p| p.evaluate_click(&meta))
+                .unwrap_or_else(|_| PermissionDecision::Deny("Policy lock poisoned".to_string()));
+            match decision {
+                PermissionDecision::Allow => {
                     ctx.audit
-                        .record("page.click", Some(tab_id), &domain, "confirmed_deny", false);
-                    return Err(format!("User denied sensitive click ({reason})"));
+                        .record("page.click", Some(tab_id), &domain, "allow", true);
                 }
-                ctx.audit
-                    .record("page.click", Some(tab_id), &domain, "confirmed_allow", true);
-            } else {
-                ctx.audit
-                    .record("page.click", Some(tab_id), &domain, "allow", true);
+                PermissionDecision::Deny(reason) => {
+                    ctx.audit
+                        .record("page.click", Some(tab_id), &domain, "deny", false);
+                    return Err(reason);
+                }
+                PermissionDecision::RequireConfirmation(reason) => {
+                    let prompt = format!(
+                        "AI agent wants to click an element:\n\n{reason}\n\nElement: {} (<{}> '{}')",
+                        element_id, meta.tag, meta.label
+                    );
+                    if !ctx
+                        .bridge
+                        .confirm_sensitive_action("Oxyn Sensitive Action Confirmation", &prompt)
+                    {
+                        ctx.audit
+                            .record("page.click", Some(tab_id), &domain, "confirmed_deny", false);
+                        return Err(format!("User denied click ({reason})"));
+                    }
+                    ctx.audit
+                        .record("page.click", Some(tab_id), &domain, "confirmed_allow", true);
+                }
             }
             ctx.bridge.click_element(tab_id, &element_id)
         })
@@ -524,31 +529,37 @@ impl OxynMcpService {
         let res = tokio::task::spawn_blocking(move || {
             let meta = ctx.bridge.inspect_element(tab_id, &element_id)?;
             let domain = extract_domain(&meta.page_url);
-            if let Some(reason) = classify_sensitive_input(
-                &meta.tag,
-                &meta.input_type,
-                &meta.autocomplete,
-                &meta.name,
-                &meta.id,
-                &meta.label,
-            ) {
-                let prompt = format!(
-                    "AI agent wants to type into a sensitive field ({reason}) on '{domain}':\n\nElement: {} (type='{}', label='{}')",
-                    element_id, meta.input_type, meta.label
-                );
-                if !ctx
-                    .bridge
-                    .confirm_sensitive_action("Oxyn Sensitive Input Confirmation", &prompt)
-                {
+            let decision = ctx
+                .policy
+                .read()
+                .map(|p| p.evaluate_type(&meta))
+                .unwrap_or_else(|_| PermissionDecision::Deny("Policy lock poisoned".to_string()));
+            match decision {
+                PermissionDecision::Allow => {
                     ctx.audit
-                        .record("page.type", Some(tab_id), &domain, "confirmed_deny", false);
-                    return Err(format!("User denied typing into sensitive field ({reason})"));
+                        .record("page.type", Some(tab_id), &domain, "allow", true);
                 }
-                ctx.audit
-                    .record("page.type", Some(tab_id), &domain, "confirmed_allow", true);
-            } else {
-                ctx.audit
-                    .record("page.type", Some(tab_id), &domain, "allow", true);
+                PermissionDecision::Deny(reason) => {
+                    ctx.audit
+                        .record("page.type", Some(tab_id), &domain, "deny", false);
+                    return Err(reason);
+                }
+                PermissionDecision::RequireConfirmation(reason) => {
+                    let prompt = format!(
+                        "AI agent wants to type text:\n\n{reason}\n\nElement: {} (type='{}', label='{}')",
+                        element_id, meta.input_type, meta.label
+                    );
+                    if !ctx
+                        .bridge
+                        .confirm_sensitive_action("Oxyn Sensitive Input Confirmation", &prompt)
+                    {
+                        ctx.audit
+                            .record("page.type", Some(tab_id), &domain, "confirmed_deny", false);
+                        return Err(format!("User denied typing ({reason})"));
+                    }
+                    ctx.audit
+                        .record("page.type", Some(tab_id), &domain, "confirmed_allow", true);
+                }
             }
             ctx.bridge.type_text(tab_id, &element_id, &text)
         })

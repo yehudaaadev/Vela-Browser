@@ -121,6 +121,12 @@ impl BrowserBridge for OxynBrowserBridge {
             "DOM.describeNode",
             json!({ "backendNodeId": elem_ref.backend_node_id }),
         )?;
+        let doc = cdp_call(
+            tab_id,
+            "DOM.getDocument",
+            json!({ "depth": -1, "pierce": true }),
+        )
+        .ok();
 
         let node = desc.get("node").unwrap_or(&Value::Null);
         let tag = node
@@ -129,6 +135,22 @@ impl BrowserBridge for OxynBrowserBridge {
             .unwrap_or("")
             .to_ascii_lowercase();
         let attrs = parse_cdp_attributes(node.get("attributes"));
+        let inside_form = doc
+            .as_ref()
+            .and_then(|d| d.get("root"))
+            .is_some_and(|root| is_descendant_of_form(root, elem_ref.backend_node_id, false));
+        let input_type = attrs.get("type").cloned().unwrap_or_default();
+        let can_submit_form = match tag.as_str() {
+            "button" => {
+                let t = input_type.to_ascii_lowercase();
+                t.is_empty() || t == "submit" || inside_form
+            }
+            "input" => matches!(
+                input_type.to_ascii_lowercase().as_str(),
+                "submit" | "image" | "button"
+            ),
+            _ => inside_form || attrs.contains_key("formaction") || attrs.contains_key("onclick"),
+        };
 
         let label = if !elem_ref.name.is_empty() {
             elem_ref.name
@@ -143,13 +165,15 @@ impl BrowserBridge for OxynBrowserBridge {
         Ok(ElementMetadata {
             tag,
             role: elem_ref.role,
-            input_type: attrs.get("type").cloned().unwrap_or_default(),
+            input_type,
             autocomplete: attrs.get("autocomplete").cloned().unwrap_or_default(),
             name: attrs.get("name").cloned().unwrap_or_default(),
             id: attrs.get("id").cloned().unwrap_or_default(),
             label,
             href: attrs.get("href").cloned().unwrap_or_default(),
             page_url,
+            inside_form,
+            can_submit_form,
         })
     }
 
@@ -263,6 +287,30 @@ impl BrowserBridge for OxynBrowserBridge {
             tabs::persist_agent_allowed_domain(&d);
         });
     }
+}
+
+fn is_descendant_of_form(node: &Value, target_backend_id: i64, in_form: bool) -> bool {
+    let now_in_form = in_form
+        || node
+            .get("nodeName")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case("FORM"));
+    if node.get("backendNodeId").and_then(Value::as_i64) == Some(target_backend_id) {
+        return in_form;
+    }
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            if is_descendant_of_form(child, target_backend_id, now_in_form) {
+                return true;
+            }
+        }
+    }
+    if let Some(content_doc) = node.get("contentDocument")
+        && is_descendant_of_form(content_doc, target_backend_id, now_in_form)
+    {
+        return true;
+    }
+    false
 }
 
 fn parse_cdp_attributes(attrs: Option<&Value>) -> std::collections::HashMap<String, String> {
