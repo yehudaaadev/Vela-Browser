@@ -1,10 +1,23 @@
+use std::sync::{Arc, OnceLock, RwLock};
+
 use cef::*;
+use oxyn_adblock::AdblockEngine;
+use oxyn_tabs::TabId;
 use windows_sys::Win32::Foundation::HWND;
 
-use crate::{
-    tabs::{self, TabId},
-    window,
-};
+use crate::{tabs, window};
+
+const SLEEP_PROBE_PREFIX: &str = "__OXYN_SLEEP_PROBE__:";
+
+static ADBLOCK: OnceLock<Arc<RwLock<AdblockEngine>>> = OnceLock::new();
+
+pub fn init_adblock(engine: AdblockEngine) {
+    let _ = ADBLOCK.set(Arc::new(RwLock::new(engine)));
+}
+
+pub fn adblock_engine() -> Option<&'static Arc<RwLock<AdblockEngine>>> {
+    ADBLOCK.get()
+}
 
 wrap_app! {
     pub struct OxynApp;
@@ -42,7 +55,7 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
             window::create_main_window();
-            tabs::open_new_tab(None);
+            tabs::open_startup_tabs();
         }
     }
 }
@@ -63,6 +76,137 @@ wrap_client! {
 
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(OxynLoadHandler::new(self.tab_id))
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(OxynRequestHandler::new(self.tab_id))
+        }
+    }
+}
+
+wrap_task! {
+    struct IncrementBlockedTask {
+        tab_id: TabId,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            tabs::increment_tab_blocked(self.tab_id);
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct OxynRequestHandler {
+        tab_id: TabId,
+    }
+
+    impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: ::std::os::raw::c_int,
+            _is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            let Some(frame) = frame else {
+                return 0;
+            };
+            if frame.is_main() == 0 {
+                return 0;
+            }
+            if let Some(req) = request {
+                let raw_url = CefString::from(&req.url()).to_string();
+                if let Some(cleaned) = oxyn_adblock::strip_tracking_params(&raw_url) {
+                    let cef_url = CefString::from(cleaned.as_str());
+                    frame.load_url(Some(&cef_url));
+                    return 1;
+                }
+            }
+            tabs::reset_tab_blocked(self.tab_id);
+            0
+        }
+
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let mut source_url = request_initiator
+                .map(CefString::to_string)
+                .unwrap_or_default();
+            if source_url.is_empty()
+                && let Some(req) = request
+            {
+                let first_party = CefString::from(&req.first_party_for_cookies()).to_string();
+                if !first_party.is_empty() {
+                    source_url = first_party;
+                } else {
+                    source_url = CefString::from(&req.referrer_url()).to_string();
+                }
+            }
+            Some(OxynResourceRequestHandler::new(self.tab_id, source_url))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct OxynResourceRequestHandler {
+        tab_id: TabId,
+        source_url: String,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let Some(req) = request else {
+                return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
+            };
+            let Some(engine_lock) = adblock_engine() else {
+                return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
+            };
+
+            let req_url = CefString::from(&req.url()).to_string();
+            let method = CefString::from(&req.method()).to_string();
+            let res_type = map_resource_type(req.resource_type());
+
+            let source = if !self.source_url.is_empty() {
+                self.source_url.as_str()
+            } else {
+                ""
+            };
+
+            let blocked = engine_lock
+                .read()
+                .map(|engine| {
+                    engine.should_block_with_method(
+                        &req_url,
+                        source,
+                        res_type,
+                        if method.is_empty() { "GET" } else { &method },
+                    )
+                })
+                .unwrap_or(false);
+
+            if blocked {
+                let mut task = IncrementBlockedTask::new(self.tab_id);
+                post_task(ThreadId::UI, Some(&mut task));
+                return ReturnValue::from(sys::cef_return_value_t::RV_CANCEL);
+            }
+
+            ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE)
         }
     }
 }
@@ -93,6 +237,38 @@ wrap_display_handler! {
             let title = title.map(CefString::to_string).unwrap_or_default();
             tabs::update_tab_title(self.tab_id, title);
         }
+
+        fn on_favicon_urlchange(
+            &self,
+            _browser: Option<&mut Browser>,
+            icon_urls: Option<&mut CefStringList>,
+        ) {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            let first = icon_urls.and_then(|list| list.clone().into_iter().next());
+            tabs::update_tab_favicon(self.tab_id, first);
+        }
+
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            _source: Option<&CefString>,
+            _line: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let msg = message.map(CefString::to_string).unwrap_or_default();
+            if let Some(payload) = msg.strip_prefix(SLEEP_PROBE_PREFIX) {
+                let mut parts = payload.split(':');
+                let audible = parts.next() == Some("1");
+                let scroll_y = parts
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                tabs::handle_sleep_probe_result(self.tab_id, audible, scroll_y);
+                return 1;
+            }
+            0
+        }
     }
 }
 
@@ -116,6 +292,28 @@ wrap_load_handler! {
                 can_go_back != 0,
                 can_go_forward != 0,
             );
+        }
+
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: ::std::os::raw::c_int,
+        ) {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            let Some(frame) = frame else {
+                return;
+            };
+            if frame.is_main() == 0 {
+                return;
+            }
+            if let Some(scroll_y) = tabs::take_pending_scroll_y(self.tab_id)
+                && scroll_y > 0
+            {
+                let js = CefString::from(format!("window.scrollTo(0, {scroll_y});").as_str());
+                let script_url = CefString::from("oxyn://restore-scroll");
+                frame.execute_java_script(Some(&js), Some(&script_url), 0);
+            }
         }
 
         fn on_load_error(
@@ -219,7 +417,7 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
-            tabs::remove_tab_record(self.tab_id);
+            tabs::handle_browser_closed(self.tab_id);
         }
     }
 }
@@ -244,6 +442,33 @@ pub fn create_browser_for_tab(tab_id: TabId, parent_hwnd: HWND, bounds: &Rect, u
         None,
         None,
     );
+}
+
+pub fn run_sleep_probe(browser: &Browser) {
+    if let Some(frame) = browser.main_frame() {
+        let js = CefString::from(
+            "(function(){try{var m=Array.from(document.querySelectorAll('audio,video')).some(function(e){return !e.paused&&!e.ended&&!e.muted&&e.readyState>2;});console.log('__OXYN_SLEEP_PROBE__:'+(m?1:0)+':'+Math.round(window.scrollY||0));}catch(_){console.log('__OXYN_SLEEP_PROBE__:0:0');}})();",
+        );
+        let script_url = CefString::from("oxyn://sleep-probe");
+        frame.execute_java_script(Some(&js), Some(&script_url), 0);
+    }
+}
+
+fn map_resource_type(resource_type: ResourceType) -> &'static str {
+    match sys::cef_resource_type_t::from(resource_type) {
+        sys::cef_resource_type_t::RT_MAIN_FRAME => "main_frame",
+        sys::cef_resource_type_t::RT_SUB_FRAME => "sub_frame",
+        sys::cef_resource_type_t::RT_STYLESHEET => "stylesheet",
+        sys::cef_resource_type_t::RT_SCRIPT => "script",
+        sys::cef_resource_type_t::RT_IMAGE => "image",
+        sys::cef_resource_type_t::RT_FONT_RESOURCE => "font",
+        sys::cef_resource_type_t::RT_OBJECT => "object",
+        sys::cef_resource_type_t::RT_MEDIA => "media",
+        sys::cef_resource_type_t::RT_XHR => "xmlhttprequest",
+        sys::cef_resource_type_t::RT_PING => "ping",
+        sys::cef_resource_type_t::RT_CSP_REPORT => "csp_report",
+        _ => "other",
+    }
 }
 
 fn escape_html(input: &str) -> String {

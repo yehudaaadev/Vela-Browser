@@ -5,12 +5,15 @@ mod config;
 mod tabs;
 mod window;
 
-use cef::{ImplCommandLine, Settings, api_hash, args::Args, execute_process, initialize, run_message_loop, shutdown, sys};
+use cef::{
+    ImplCommandLine, Settings, api_hash, args::Args, execute_process, initialize, run_message_loop,
+    shutdown, sys,
+};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 
-fn main() -> Result<(), &'static str> {
+fn main() -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -20,7 +23,7 @@ fn main() -> Result<(), &'static str> {
 
     let args = Args::new();
     let Some(cmd_line) = args.as_cmd_line() else {
-        return Err("Failed to parse command-line arguments");
+        return Err("Failed to parse command-line arguments".to_string());
     };
 
     let switch = cef::CefString::from("type");
@@ -29,16 +32,33 @@ fn main() -> Result<(), &'static str> {
 
     if is_browser_process {
         if ret != -1 {
-            return Err("Unexpected return code from CEF browser process");
+            return Err("Unexpected return code from CEF browser process".to_string());
         }
     } else {
         if ret < 0 {
-            return Err("Failed to execute CEF subprocess");
+            return Err("Failed to execute CEF subprocess".to_string());
         }
         return Ok(());
     }
 
     let cfg = config::AppConfig::from_env_and_args();
+    if cfg.update_filters {
+        let report = oxyn_adblock::update_filter_lists(&config::filters_dir())?;
+        println!(
+            "Updated EasyList ({} bytes) and EasyPrivacy ({} bytes) in {}",
+            report.easylist_bytes,
+            report.easyprivacy_bytes,
+            config::filters_dir().display()
+        );
+        return Ok(());
+    }
+
+    let mut adblock_engine =
+        oxyn_adblock::AdblockEngine::from_bundled_and_override(Some(&config::filters_dir()));
+    adblock_engine.set_enabled(cfg.adblock_enabled);
+    adblock_engine.set_allowlist(cfg.allowlist.iter().cloned());
+    cef_app::init_adblock(adblock_engine);
+
     tabs::init_config(cfg);
 
     let user_data_dir = config::user_data_dir();
@@ -60,7 +80,7 @@ fn main() -> Result<(), &'static str> {
         std::ptr::null_mut(),
     ) != 1
     {
-        return Err("Failed to initialize CEF");
+        return Err("Failed to initialize CEF".to_string());
     }
 
     run_message_loop();

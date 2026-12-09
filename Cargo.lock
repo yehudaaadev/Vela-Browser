@@ -821,6 +821,8 @@ name = "oxyn-app"
 version = "0.1.0"
 dependencies = [
  "cef",
+ "oxyn-adblock",
+ "oxyn-tabs",
  "windows-sys 0.61.2",
 ]
 

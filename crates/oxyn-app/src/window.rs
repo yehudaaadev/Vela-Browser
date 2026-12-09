@@ -4,29 +4,33 @@ use cef::Rect;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        COLOR_BTNFACE, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
         DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_NORMAL, HBRUSH, OUT_DEFAULT_PRECIS,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::EM_SETSEL,
         Input::KeyboardAndMouse::{
-            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_L,
-            VK_RETURN, VK_T, VK_W,
+            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_L, VK_P,
+            VK_RETURN, VK_SHIFT, VK_T, VK_W,
         },
         WindowsAndMessaging::{
             BN_CLICKED, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW,
             DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, LoadCursorW, MoveWindow,
-            RegisterClassExW, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
-            ShowWindow, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_KEYDOWN,
-            WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW,
+            MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOW, SendMessageW, SetTimer,
+            SetWindowLongPtrW, SetWindowTextW, ShowWindow, WM_CHAR, WM_CLOSE, WM_COMMAND,
+            WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+            WNDPROC, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+            WS_VISIBLE,
         },
     },
 };
 
-use crate::tabs::{self, TabId, TabStripWidgets};
+use crate::{
+    cef_app,
+    tabs::{self, TabId, TabSleepState, TabStripWidgets},
+};
 
 const TAB_BAR_HEIGHT: i32 = 32;
 const NAV_BAR_HEIGHT: i32 = 36;
@@ -37,10 +41,15 @@ const ID_BTN_FORWARD: u16 = 1002;
 const ID_BTN_RELOAD: u16 = 1003;
 const ID_ADDR_BAR: u16 = 1004;
 const ID_BTN_NEW_TAB: u16 = 1005;
+const ID_BTN_PIN: u16 = 1006;
+const ID_BTN_SHIELD: u16 = 1007;
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
 const ID_TAB_CLOSE_BASE: u16 = 3000;
 const TAB_ID_STRIDE: u16 = 1000;
+
+const TIMER_SLEEP_CHECK: usize = 1;
+const SLEEP_CHECK_INTERVAL_MS: u32 = 5000;
 
 thread_local! {
     static ORIG_EDIT_WNDPROC: Cell<Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>> = const { Cell::new(None) };
@@ -157,7 +166,7 @@ pub fn sync_chrome_ui() {
 
 pub fn sync_address_bar(force: bool) {
     let (addr_hwnd, main_hwnd, url, title) = tabs::with_state(|s| {
-        let active = s.active_tab.and_then(|id| s.tabs.iter().find(|t| t.id == id));
+        let active = s.manager.active_tab().and_then(|id| s.manager.get(id));
         let url = active.map(|t| t.url.clone()).unwrap_or_default();
         let title = active.map(|t| t.title.clone()).unwrap_or_default();
         (s.toolbar.address, s.main_hwnd, url, title)
@@ -185,13 +194,44 @@ pub fn sync_address_bar(force: bool) {
 }
 
 pub fn sync_nav_buttons() {
-    let (back_hwnd, fwd_hwnd, reload_hwnd, can_back, can_fwd, is_loading) = tabs::with_state(|s| {
-        let active = s.active_tab.and_then(|id| s.tabs.iter().find(|t| t.id == id));
-        let (b, f, l) = active
-            .map(|t| (t.can_go_back, t.can_go_forward, t.is_loading))
+    let (
+        back_hwnd,
+        fwd_hwnd,
+        reload_hwnd,
+        pin_hwnd,
+        shield_hwnd,
+        can_back,
+        can_fwd,
+        is_loading,
+        is_pinned,
+        blocked_count,
+        active_url,
+    ) = tabs::with_state(|s| {
+        let active_id = s.manager.active_tab();
+        let (b, f, l) = active_id
+            .and_then(|id| s.runtime.get(&id))
+            .map(|r| (r.can_go_back, r.can_go_forward, r.is_loading))
             .unwrap_or((false, false, false));
-        (s.toolbar.back, s.toolbar.forward, s.toolbar.reload, b, f, l)
+        let (pinned, blocked, url) = active_id
+            .and_then(|id| s.manager.get(id))
+            .map(|t| (t.pinned, t.blocked_count, t.url.clone()))
+            .unwrap_or((false, 0, String::new()));
+        (
+            s.toolbar.back,
+            s.toolbar.forward,
+            s.toolbar.reload,
+            s.toolbar.pin,
+            s.toolbar.shield,
+            b,
+            f,
+            l,
+            pinned,
+            blocked,
+            url,
+        )
     });
+
+    let shield_label = format_shield_label(&active_url, blocked_count);
 
     unsafe {
         if !back_hwnd.is_null() {
@@ -204,21 +244,58 @@ pub fn sync_nav_buttons() {
             let label = to_wide(if is_loading { "X" } else { "R" });
             SetWindowTextW(reload_hwnd, label.as_ptr());
         }
+        if !pin_hwnd.is_null() {
+            let label = to_wide(if is_pinned { "[Pin]" } else { "Pin" });
+            SetWindowTextW(pin_hwnd, label.as_ptr());
+        }
+        if !shield_hwnd.is_null() {
+            let label = to_wide(&shield_label);
+            SetWindowTextW(shield_hwnd, label.as_ptr());
+        }
     }
+}
+
+fn format_shield_label(active_url: &str, blocked_count: u32) -> String {
+    let Some(engine_lock) = cef_app::adblock_engine() else {
+        return "Blk: OFF".to_string();
+    };
+    let Ok(engine) = engine_lock.read() else {
+        return format!("Blk: {blocked_count}");
+    };
+    if !engine.is_enabled() {
+        return "Blk: OFF".to_string();
+    }
+    if let Some(host) = oxyn_adblock::extract_host(active_url)
+        && engine.is_allowlisted(&host)
+    {
+        return format!("Off ({blocked_count})");
+    }
+    format!("Blk: {blocked_count}")
 }
 
 pub fn sync_tab_bar() {
     let (main_hwnd, font, old_widgets, tabs_snapshot, active_tab, new_tab_btn) =
         tabs::with_state_mut(|s| {
             let old = std::mem::take(&mut s.tab_widgets);
-            let snapshot: Vec<(TabId, String)> =
-                s.tabs.iter().map(|t| (t.id, t.title.clone())).collect();
+            let snapshot: Vec<(TabId, String, bool, bool)> = s
+                .manager
+                .tabs()
+                .iter()
+                .map(|t| {
+                    (
+                        t.id,
+                        t.title.clone(),
+                        t.pinned,
+                        t.sleep_state == TabSleepState::Slept,
+                    )
+                })
+                .collect();
             (
                 s.main_hwnd,
                 s.toolbar.font,
                 old,
                 snapshot,
-                s.active_tab,
+                s.manager.active_tab(),
                 s.toolbar.new_tab,
             )
         });
@@ -253,20 +330,20 @@ pub fn sync_tab_bar() {
     let margin = 4;
     let max_tabs_width = (width - new_btn_w - margin * 2).max(100);
     let count = tabs_snapshot.len().max(1) as i32;
-    let tab_slot_w = (max_tabs_width / count).clamp(80, 200);
+    let tab_slot_w = (max_tabs_width / count).clamp(72, 200);
 
     let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
     let btn_class = to_wide("BUTTON");
     let mut new_widgets = Vec::with_capacity(tabs_snapshot.len());
     let mut x = margin;
 
-    for (idx, (tab_id, title)) in tabs_snapshot.iter().enumerate() {
+    for (idx, (tab_id, title, is_pinned, is_slept)) in tabs_snapshot.iter().enumerate() {
         if idx as u16 >= TAB_ID_STRIDE {
             break;
         }
         let is_active = active_tab == Some(*tab_id);
-        let select_w = (tab_slot_w - close_w - 2).max(40);
-        let label = format_tab_label(title, is_active);
+        let select_w = (tab_slot_w - close_w - 2).max(36);
+        let label = format_tab_label(title, is_active, *is_pinned, *is_slept);
         let label_w = to_wide(&label);
         let close_w_str = to_wide("x");
 
@@ -339,32 +416,41 @@ pub fn sync_tab_bar() {
     });
 }
 
-fn format_tab_label(title: &str, is_active: bool) -> String {
+fn format_tab_label(title: &str, is_active: bool, is_pinned: bool, is_slept: bool) -> String {
     let trimmed = title.trim();
     let base = if trimmed.is_empty() { "New Tab" } else { trimmed };
-    let truncated: String = base.chars().take(20).collect();
+    let truncated: String = base.chars().take(18).collect();
+    let prefixed = match (is_pinned, is_slept) {
+        (true, _) => format!("* {truncated}"),
+        (false, true) => format!("(z) {truncated}"),
+        (false, false) => truncated,
+    };
     if is_active {
-        format!("[{truncated}]")
+        format!("[{prefixed}]")
     } else {
-        truncated
+        prefixed
     }
 }
 
 fn layout_chrome_and_browser() {
-    let (main_hwnd, back, forward, reload, address, active_child) = tabs::with_state(|s| {
-        let child = s
-            .active_tab
-            .and_then(|id| s.tabs.iter().find(|t| t.id == id))
-            .and_then(|t| t.hwnd);
-        (
-            s.main_hwnd,
-            s.toolbar.back,
-            s.toolbar.forward,
-            s.toolbar.reload,
-            s.toolbar.address,
-            child,
-        )
-    });
+    let (main_hwnd, back, forward, reload, address, pin, shield, active_child) =
+        tabs::with_state(|s| {
+            let child = s
+                .manager
+                .active_tab()
+                .and_then(|id| s.runtime.get(&id))
+                .and_then(|r| r.hwnd);
+            (
+                s.main_hwnd,
+                s.toolbar.back,
+                s.toolbar.forward,
+                s.toolbar.reload,
+                s.toolbar.address,
+                s.toolbar.pin,
+                s.toolbar.shield,
+                child,
+            )
+        });
 
     if main_hwnd.is_null() {
         return;
@@ -379,14 +465,19 @@ fn layout_chrome_and_browser() {
     unsafe {
         GetClientRect(main_hwnd, &mut rc);
     }
-    let width = (rc.right - rc.left).max(200);
+    let width = (rc.right - rc.left).max(280);
     let height = (rc.bottom - rc.top).max(CHROME_HEIGHT + 1);
 
     let nav_y = TAB_BAR_HEIGHT + 4;
     let nav_h = NAV_BAR_HEIGHT - 8;
     let btn_w = 32;
+    let pin_w = 48;
+    let shield_w = 82;
     let gap = 4;
     let mut x = 6;
+
+    let right_controls_w = pin_w + gap + shield_w + 8;
+    let addr_w = (width - (x + (btn_w + gap) * 3 + 2) - right_controls_w - gap).max(80);
 
     unsafe {
         if !back.is_null() {
@@ -402,7 +493,15 @@ fn layout_chrome_and_browser() {
         }
         x += btn_w + gap + 2;
         if !address.is_null() {
-            MoveWindow(address, x, nav_y, (width - x - 8).max(80), nav_h, 1);
+            MoveWindow(address, x, nav_y, addr_w, nav_h, 1);
+        }
+        let pin_x = x + addr_w + gap;
+        if !pin.is_null() {
+            MoveWindow(pin, pin_x, nav_y, pin_w, nav_h, 1);
+        }
+        let shield_x = pin_x + pin_w + gap;
+        if !shield.is_null() {
+            MoveWindow(shield, shield_x, nav_y, shield_w, nav_h, 1);
         }
         if let Some(child) = active_child
             && !child.is_null()
@@ -421,6 +520,15 @@ unsafe extern "system" fn main_wnd_proc(
     match msg {
         WM_CREATE => {
             create_toolbar_controls(hwnd);
+            unsafe {
+                SetTimer(hwnd, TIMER_SLEEP_CHECK, SLEEP_CHECK_INTERVAL_MS, None);
+            }
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_SLEEP_CHECK {
+                tabs::tick_sleep_check();
+            }
             0
         }
         WM_SIZE => {
@@ -437,6 +545,8 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_BTN_FORWARD => tabs::go_forward_active(),
                     ID_BTN_RELOAD => tabs::reload_active(),
                     ID_BTN_NEW_TAB => tabs::open_new_tab(None),
+                    ID_BTN_PIN => tabs::toggle_pin_active(),
+                    ID_BTN_SHIELD => tabs::toggle_allowlist_active(),
                     id if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&id) => {
                         let idx = (id - ID_TAB_SELECT_BASE) as usize;
                         let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
@@ -464,15 +574,18 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_CLOSE => {
             if tabs::request_close_all() {
-                let has_tabs = tabs::has_tabs();
+                let has_live = tabs::has_live_browsers();
                 unsafe { DestroyWindow(hwnd) };
-                if !has_tabs {
+                if !has_live {
                     cef::quit_message_loop();
                 }
             }
             0
         }
         WM_DESTROY => {
+            unsafe {
+                KillTimer(hwnd, TIMER_SLEEP_CHECK);
+            }
             let font = tabs::with_state_mut(|s| {
                 s.main_hwnd = ptr::null_mut();
                 let f = s.toolbar.font;
@@ -545,6 +658,8 @@ fn create_toolbar_controls(parent: HWND) {
     let forward = create_btn(">", ID_BTN_FORWARD);
     let reload = create_btn("R", ID_BTN_RELOAD);
     let new_tab = create_btn("+", ID_BTN_NEW_TAB);
+    let pin = create_btn("Pin", ID_BTN_PIN);
+    let shield = create_btn("Blk: 0", ID_BTN_SHIELD);
 
     let empty = to_wide("");
     let address = unsafe {
@@ -582,6 +697,8 @@ fn create_toolbar_controls(parent: HWND) {
         s.toolbar.forward = forward;
         s.toolbar.reload = reload;
         s.toolbar.address = address;
+        s.toolbar.pin = pin;
+        s.toolbar.shield = shield;
         s.toolbar.new_tab = new_tab;
         s.toolbar.font = font as isize;
     });
@@ -601,7 +718,7 @@ unsafe extern "system" fn address_edit_proc(
             sync_address_bar(true);
             return 0;
         }
-        if vk == VK_A && is_ctrl_pressed() {
+        if vk == VK_A && is_ctrl_pressed() && !is_shift_pressed() {
             unsafe {
                 SendMessageW(hwnd, EM_SETSEL, 0, -1);
             }
@@ -627,6 +744,19 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
     }
     if !is_ctrl_pressed() {
         return false;
+    }
+    if is_shift_pressed() {
+        return match vk {
+            VK_A => {
+                tabs::toggle_allowlist_active();
+                true
+            }
+            VK_P => {
+                tabs::toggle_pin_active();
+                true
+            }
+            _ => false,
+        };
     }
     match vk {
         VK_T => {
@@ -657,6 +787,10 @@ pub fn focus_address_bar() {
 
 fn is_ctrl_pressed() -> bool {
     unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 }
+}
+
+fn is_shift_pressed() -> bool {
+    unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 }
 }
 
 fn read_window_text(hwnd: HWND) -> String {

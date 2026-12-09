@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 cef.workspace = true
+oxyn-adblock = { path = "../oxyn-adblock" }
+oxyn-tabs = { path = "../oxyn-tabs" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true
