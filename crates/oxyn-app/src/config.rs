@@ -1,6 +1,7 @@
-use std::env;
+use std::{env, path::PathBuf};
 
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q={query}";
+pub const NEWTAB_URL: &str = "oxyn://newtab";
 
 /// Offline start page using a data URI so startup performs zero network calls.
 pub const START_PAGE_URL: &str = "data:text/html;charset=utf-8,%3C!DOCTYPE%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3EOxyn%3C%2Ftitle%3E%3Cstyle%3Ebody%7Bfont-family%3A'Segoe%20UI'%2Csans-serif%3Bbackground%3A%23111418%3Bcolor%3A%23e6edf3%3Bdisplay%3Aflex%3Balign-items%3Acenter%3Bjustify-content%3Acenter%3Bheight%3A100vh%3Bmargin%3A0%3B%7D.box%7Bmax-width%3A520px%3Bpadding%3A32px%3Bborder%3A1px%20solid%20%232b313a%3Bborder-radius%3A10px%3Bbackground%3A%23181c22%3B%7Dh1%7Bmargin%3A0%200%208px%3Bfont-size%3A26px%3B%7Dp%7Bmargin%3A6px%200%3Bcolor%3A%239da7b3%3Bline-height%3A1.5%3B%7Dcode%7Bbackground%3A%2322272f%3Bpadding%3A2px%206px%3Bborder-radius%3A4px%3Bcolor%3A%23e6edf3%3B%7D%3C%2Fstyle%3E%3C%2Fhead%3E%3Cbody%3E%3Cdiv%20class%3D%22box%22%3E%3Ch1%3EOxyn%3C%2Fh1%3E%3Cp%3EStage%201%20browser%20shell.%20Enter%20a%20URL%20or%20search%20query%20in%20the%20address%20bar%20above.%3C%2Fp%3E%3Cp%3EShortcuts%3A%20%3Ccode%3ECtrl%2BT%3C%2Fcode%3E%20new%20tab%2C%20%3Ccode%3ECtrl%2BW%3C%2Fcode%3E%20close%20tab%2C%20%3Ccode%3ECtrl%2BL%3C%2Fcode%3E%20focus%20address%20bar%2C%20%3Ccode%3EF5%3C%2Fcode%3E%20reload.%3C%2Fp%3E%3C%2Fdiv%3E%3C%2Fbody%3E%3C%2Fhtml%3E";
@@ -50,6 +51,30 @@ impl AppConfig {
     }
 }
 
+pub fn is_start_page_url(url: &str) -> bool {
+    url == START_PAGE_URL || url.eq_ignore_ascii_case(NEWTAB_URL)
+}
+
+pub fn display_url_for_address_bar(url: &str) -> &str {
+    if is_start_page_url(url) { "" } else { url }
+}
+
+pub fn user_data_dir() -> PathBuf {
+    if let Ok(val) = env::var("OXYN_USER_DATA_DIR") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        let trimmed = local_app_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("Oxyn").join("User Data");
+        }
+    }
+    env::temp_dir().join("oxyn-user-data")
+}
+
 /// Resolves raw address-bar text into a navigable URL.
 ///
 /// Explicit schemes (`http://`, `https://`, `about:`, `file://`, `data:`) are
@@ -57,7 +82,7 @@ impl AppConfig {
 /// inferred scheme; everything else is formatted using `search_template`.
 pub fn resolve_address_input(input: &str, search_template: &str) -> String {
     let trimmed = input.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(NEWTAB_URL) {
         return START_PAGE_URL.to_string();
     }
 
@@ -168,6 +193,24 @@ mod tests {
     fn empty_input_returns_start_page() {
         assert_eq!(
             resolve_address_input("   ", DEFAULT_SEARCH_TEMPLATE),
+            START_PAGE_URL
+        );
+    }
+
+    #[test]
+    fn hides_start_page_data_url_in_address_bar() {
+        assert_eq!(display_url_for_address_bar(START_PAGE_URL), "");
+        assert_eq!(display_url_for_address_bar("oxyn://newtab"), "");
+        assert_eq!(
+            display_url_for_address_bar("https://en.wikipedia.org"),
+            "https://en.wikipedia.org"
+        );
+    }
+
+    #[test]
+    fn resolves_newtab_alias() {
+        assert_eq!(
+            resolve_address_input("oxyn://newtab", DEFAULT_SEARCH_TEMPLATE),
             START_PAGE_URL
         );
     }

@@ -10,6 +10,25 @@ wrap_app! {
     pub struct OxynApp;
 
     impl App {
+        fn on_before_command_line_processing(
+            &self,
+            _process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let Some(cmd) = command_line else {
+                return;
+            };
+            let enable_switch = CefString::from("enable-direct-composition");
+            let disable_switch = CefString::from("disable-direct-composition");
+            if cmd.has_switch(Some(&enable_switch)) == 0
+                && cmd.has_switch(Some(&disable_switch)) == 0
+            {
+                // Avoid Windows DirectComposition GPU process breakpoint crashes (0x80000003)
+                // on certain display/virtual-adapter stacks while keeping D3D11 hardware GPU.
+                cmd.append_switch(Some(&disable_switch));
+            }
+        }
+
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(OxynBrowserProcessHandler::new())
         }
@@ -193,9 +212,9 @@ wrap_life_span_handler! {
             1
         }
 
-        fn do_close(&self, _browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
+        fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
-            0
+            tabs::handle_do_close(self.tab_id, browser)
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {

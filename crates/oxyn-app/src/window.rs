@@ -101,6 +101,14 @@ pub fn destroy_main_window(hwnd: HWND) {
     }
 }
 
+pub fn destroy_child_window(hwnd: HWND) {
+    if !hwnd.is_null() {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
 pub fn browser_bounds(main_hwnd: HWND) -> Rect {
     let mut rc = RECT {
         left: 0,
@@ -156,14 +164,15 @@ pub fn sync_address_bar(force: bool) {
     });
 
     if !addr_hwnd.is_null() && (force || unsafe { GetFocus() != addr_hwnd }) {
-        let wide = to_wide(&url);
+        let display_url = crate::config::display_url_for_address_bar(&url);
+        let wide = to_wide(display_url);
         unsafe {
             SetWindowTextW(addr_hwnd, wide.as_ptr());
         }
     }
 
     if !main_hwnd.is_null() {
-        let win_title = if title.is_empty() {
+        let win_title = if title.is_empty() || title == "Oxyn" {
             "Oxyn".to_string()
         } else {
             format!("{title} - Oxyn")
@@ -455,8 +464,11 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_CLOSE => {
             if tabs::request_close_all() {
+                let has_tabs = tabs::has_tabs();
                 unsafe { DestroyWindow(hwnd) };
-                cef::quit_message_loop();
+                if !has_tabs {
+                    cef::quit_message_loop();
+                }
             }
             0
         }

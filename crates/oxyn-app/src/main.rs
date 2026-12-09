@@ -38,11 +38,18 @@ fn main() -> Result<(), &'static str> {
         return Ok(());
     }
 
-    tabs::init_config(config::AppConfig::from_env_and_args());
+    let cfg = config::AppConfig::from_env_and_args();
+    tabs::init_config(cfg);
+
+    let user_data_dir = config::user_data_dir();
+    let _ = std::fs::create_dir_all(&user_data_dir);
+    let root_cache_path = cef::CefString::from(user_data_dir.to_string_lossy().as_ref());
 
     let mut app = cef_app::OxynApp::new();
     let settings = Settings {
         no_sandbox: 1,
+        root_cache_path,
+        log_severity: cef::LogSeverity::from(sys::cef_log_severity_t::LOGSEVERITY_WARNING),
         ..Default::default()
     };
 

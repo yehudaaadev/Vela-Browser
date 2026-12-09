@@ -118,6 +118,9 @@ pub fn open_new_tab(url: Option<&str>) {
     }
 
     window::sync_chrome_ui();
+    if crate::config::is_start_page_url(&target_url) {
+        window::focus_address_bar();
+    }
 
     if !parent_hwnd.is_null() {
         let bounds = window::browser_bounds(parent_hwnd);
@@ -183,12 +186,15 @@ pub fn close_active_tab() {
 }
 
 pub fn navigate_active_tab(raw_input: &str) {
-    let (browser, url) = with_state(|s| {
+    let (browser, url) = with_state_mut(|s| {
         let url = crate::config::resolve_address_input(raw_input, &s.config.search_engine_template);
         let browser = s
             .active_tab
-            .and_then(|active| s.tabs.iter().find(|t| t.id == active))
-            .and_then(|t| t.browser.clone());
+            .and_then(|active| s.tabs.iter_mut().find(|t| t.id == active))
+            .and_then(|t| {
+                t.url = url.clone();
+                t.browser.clone()
+            });
         (browser, url)
     });
 
@@ -336,6 +342,35 @@ pub fn remove_tab_record(tab_id: TabId) {
     window::sync_chrome_ui();
 }
 
+pub fn has_tabs() -> bool {
+    with_state(|s| !s.tabs.is_empty())
+}
+
+pub fn handle_do_close(tab_id: TabId, browser: Option<&mut Browser>) -> i32 {
+    let (closing_window, fallback_hwnd) = with_state(|s| {
+        let hwnd = s
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.hwnd);
+        (s.closing_window, hwnd)
+    });
+
+    if closing_window {
+        return 0;
+    }
+
+    // Closing an individual tab: destroy only its child HWND so CEF does not
+    // send WM_CLOSE to the main top-level window.
+    let child_hwnd: HWND = browser
+        .and_then(|b| b.host())
+        .map(|h| h.window_handle().0.cast())
+        .or(fallback_hwnd)
+        .unwrap_or(std::ptr::null_mut());
+    window::destroy_child_window(child_hwnd);
+    1
+}
+
 pub fn request_close_all() -> bool {
     let browsers: Vec<Browser> = with_state_mut(|s| {
         s.closing_window = true;
@@ -346,12 +381,15 @@ pub fn request_close_all() -> bool {
         return true;
     }
 
+    let mut all_ready = true;
     for browser in browsers {
-        if let Some(host) = browser.host() {
-            host.close_browser(0);
+        if let Some(host) = browser.host()
+            && host.try_close_browser() == 0
+        {
+            all_ready = false;
         }
     }
-    false
+    all_ready
 }
 
 trait NullOptExt {
