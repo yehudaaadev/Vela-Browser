@@ -7,8 +7,10 @@ use cef::Rect;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
-        DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_NORMAL, HBRUSH, OUT_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreateSolidBrush,
+        DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+        DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect, FrameRect, HBRUSH,
+        OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     },
     System::{
         DataExchange::{
@@ -18,24 +20,26 @@ use windows_sys::Win32::{
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
     },
     UI::{
-        Controls::EM_SETSEL,
+        Controls::{BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL},
         Input::KeyboardAndMouse::{
             EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_K, VK_L,
             VK_P, VK_RETURN, VK_SHIFT, VK_T, VK_W,
         },
         WindowsAndMessaging::{
-            BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW,
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
-            GWLP_WNDPROC, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL, IDOK, IDYES,
-            IsDialogMessageW, KillTimer, LoadCursorW, MB_DEFBUTTON2, MB_ICONINFORMATION,
-            MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, MessageBoxW,
-            MoveWindow, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW,
-            SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-            TranslateMessage, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_KEYDOWN,
-            WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
+            BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_OWNERDRAW,
+            BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW, DefWindowProcW,
+            DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
+            GetMessageW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            HMENU, IDC_ARROW, IDCANCEL, IDOK, IDYES, IsDialogMessageW, KillTimer, LB_ADDSTRING,
+            LB_DELETESTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LBS_NOTIFY,
+            LoadCursorW, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+            MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, MessageBoxW, MoveWindow, RegisterClassExW,
+            SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW, SetForegroundWindow,
+            SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CHAR,
+            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_SETFONT,
+            WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
             WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
-            WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+            WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -63,6 +67,7 @@ const ID_BTN_AGENT: u16 = 1009;
 const ID_BTN_COPY_TOKEN: u16 = 1010;
 const ID_BTN_AUDIT: u16 = 1011;
 const ID_BTN_SANDBOX: u16 = 1012;
+const ID_BTN_SETTINGS: u16 = 1013;
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
 const ID_TAB_CLOSE_BASE: u16 = 3000;
@@ -798,7 +803,7 @@ pub fn sync_tab_bar() {
                 0,
                 btn_class.as_ptr(),
                 label_w.as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 x,
                 4,
                 select_w,
@@ -900,6 +905,7 @@ fn layout_chrome_and_browser() {
         copy_token,
         audit,
         sandbox,
+        settings,
         active_child,
     ) = tabs::with_state(|s| {
         let child = s
@@ -920,6 +926,7 @@ fn layout_chrome_and_browser() {
             s.toolbar.copy_token,
             s.toolbar.audit,
             s.toolbar.sandbox,
+            s.toolbar.settings,
             child,
         )
     });
@@ -950,6 +957,7 @@ fn layout_chrome_and_browser() {
     let tok_w = 38;
     let audit_w = 38;
     let sbx_w = 56;
+    let settings_w = 58;
     let gap = 4;
     let mut x = 6;
 
@@ -966,6 +974,8 @@ fn layout_chrome_and_browser() {
         + audit_w
         + gap
         + sbx_w
+        + gap
+        + settings_w
         + 8;
     let addr_w = (width - (x + (btn_w + gap) * 3 + 2) - right_controls_w - gap).max(80);
 
@@ -994,6 +1004,7 @@ fn layout_chrome_and_browser() {
             (copy_token, tok_w),
             (audit, audit_w),
             (sandbox, sbx_w),
+            (settings, settings_w),
         ] {
             if !h.is_null() {
                 MoveWindow(h, x, nav_y, w, nav_h, 1);
@@ -1035,6 +1046,15 @@ unsafe extern "system" fn main_wnd_proc(
             sync_tab_bar();
             0
         }
+        WM_DRAWITEM => {
+            if !lparam.eq(&0) {
+                let dis = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+                if draw_owner_tab_button(dis) {
+                    return 1;
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_COMMAND => {
             let cmd_id = (wparam & 0xFFFF) as u16;
             let notify_code = ((wparam >> 16) & 0xFFFF) as u32;
@@ -1058,6 +1078,7 @@ unsafe extern "system" fn main_wnd_proc(
                         };
                         show_info_dialog("Oxyn Sandbox Status", msg);
                     }
+                    ID_BTN_SETTINGS => show_settings_dialog(),
                     id if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&id) => {
                         let idx = (id - ID_TAB_SELECT_BASE) as usize;
                         let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
@@ -1177,6 +1198,7 @@ fn create_toolbar_controls(parent: HWND) {
     let copy_token = create_btn("Tok", ID_BTN_COPY_TOKEN);
     let audit = create_btn("Log", ID_BTN_AUDIT);
     let sandbox = create_btn("SBX:OFF", ID_BTN_SANDBOX);
+    let settings = create_btn("Settings", ID_BTN_SETTINGS);
 
     let empty = to_wide("");
     let address = unsafe {
@@ -1221,6 +1243,7 @@ fn create_toolbar_controls(parent: HWND) {
         s.toolbar.copy_token = copy_token;
         s.toolbar.audit = audit;
         s.toolbar.sandbox = sandbox;
+        s.toolbar.settings = settings;
         s.toolbar.new_tab = new_tab;
         s.toolbar.font = font as isize;
     });
@@ -1330,4 +1353,578 @@ fn read_window_text(hwnd: HWND) -> String {
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+/// Renders owner-drawn tab buttons with distinct visual indicators for active, `[AI]`,
+/// slept, and pinned tabs (beyond text prefixes alone).
+fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT) -> bool {
+    let ctl_id = dis.CtlID as u16;
+    if !(ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+        return false;
+    }
+    let idx = (ctl_id - ID_TAB_SELECT_BASE) as usize;
+    let tab_info = tabs::with_state(|s| {
+        let widget = s.tab_widgets.get(idx)?;
+        let tab = s.manager.get(widget.id)?;
+        let is_active = s.manager.active_tab() == Some(widget.id);
+        let is_ai = s.runtime.get(&widget.id).is_some_and(|r| r.agent_controlled);
+        Some((
+            tab.title.clone(),
+            is_active,
+            tab.pinned,
+            tab.sleep_state == TabSleepState::Slept,
+            is_ai,
+            s.toolbar.font,
+        ))
+    });
+    let Some((title, is_active, is_pinned, is_slept, is_ai, font)) = tab_info else {
+        return false;
+    };
+
+    let bg_color = if is_ai {
+        if is_active {
+            rgb(207, 250, 254)
+        } else {
+            rgb(224, 242, 254)
+        }
+    } else if is_slept {
+        rgb(228, 230, 235)
+    } else if is_active {
+        rgb(255, 255, 255)
+    } else {
+        rgb(238, 240, 244)
+    };
+    let border_color = if is_ai {
+        rgb(14, 116, 144)
+    } else if is_active {
+        rgb(37, 99, 235)
+    } else {
+        rgb(196, 200, 208)
+    };
+    let text_color = if is_slept {
+        rgb(115, 120, 128)
+    } else if is_ai {
+        rgb(12, 74, 110)
+    } else {
+        rgb(24, 28, 34)
+    };
+
+    unsafe {
+        let bg_brush = CreateSolidBrush(bg_color);
+        let border_brush = CreateSolidBrush(border_color);
+        FillRect(dis.hDC, &dis.rcItem, bg_brush);
+        FrameRect(dis.hDC, &dis.rcItem, border_brush);
+
+        if is_ai {
+            let accent = RECT {
+                left: dis.rcItem.left + 1,
+                top: dis.rcItem.top + 1,
+                right: (dis.rcItem.left + 5).min(dis.rcItem.right),
+                bottom: dis.rcItem.bottom - 1,
+            };
+            let ai_brush = CreateSolidBrush(rgb(8, 145, 178));
+            FillRect(dis.hDC, &accent, ai_brush);
+            DeleteObject(ai_brush);
+        }
+        if is_pinned {
+            let top_bar = RECT {
+                left: dis.rcItem.left + 1,
+                top: dis.rcItem.top + 1,
+                right: dis.rcItem.right - 1,
+                bottom: (dis.rcItem.top + 4).min(dis.rcItem.bottom),
+            };
+            let pin_brush = CreateSolidBrush(rgb(217, 119, 6));
+            FillRect(dis.hDC, &top_bar, pin_brush);
+            DeleteObject(pin_brush);
+        }
+        if is_active {
+            let bottom_bar = RECT {
+                left: dis.rcItem.left + 1,
+                top: (dis.rcItem.bottom - 3).max(dis.rcItem.top),
+                right: dis.rcItem.right - 1,
+                bottom: dis.rcItem.bottom - 1,
+            };
+            let active_brush = CreateSolidBrush(rgb(37, 99, 235));
+            FillRect(dis.hDC, &bottom_bar, active_brush);
+            DeleteObject(active_brush);
+        }
+
+        let label = format_tab_label(&title, is_active, is_pinned, is_slept, is_ai);
+        let mut label_w = to_wide(&label);
+        let mut text_rc = RECT {
+            left: dis.rcItem.left + if is_ai { 8 } else { 6 },
+            top: dis.rcItem.top + 2,
+            right: dis.rcItem.right - 4,
+            bottom: dis.rcItem.bottom - 2,
+        };
+        let old_font = if font != 0 {
+            SelectObject(dis.hDC, font as *mut _)
+        } else {
+            ptr::null_mut()
+        };
+        SetBkMode(dis.hDC, TRANSPARENT as i32);
+        SetTextColor(dis.hDC, text_color);
+        DrawTextW(
+            dis.hDC,
+            label_w.as_mut_ptr(),
+            (label_w.len().saturating_sub(1)) as i32,
+            &mut text_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        if !old_font.is_null() {
+            SelectObject(dis.hDC, old_font);
+        }
+        DeleteObject(bg_brush);
+        DeleteObject(border_brush);
+    }
+    true
+}
+
+const ID_SET_CHK_ADBLOCK: u16 = 3101;
+const ID_SET_LIST_ALLOWLIST: u16 = 3102;
+const ID_SET_BTN_REM_ALLOWLIST: u16 = 3103;
+const ID_SET_EDIT_SLEEP: u16 = 3104;
+const ID_SET_CHK_AGENT: u16 = 3105;
+const ID_SET_LIST_AGENT_DOMAINS: u16 = 3106;
+const ID_SET_BTN_REM_AGENT_DOM: u16 = 3107;
+const ID_SET_BTN_AUDIT: u16 = 3108;
+const ID_SET_BTN_SAVE: u16 = 3109;
+const ID_SET_BTN_CANCEL: u16 = 3110;
+
+#[derive(Default, Clone, Copy)]
+struct SettingsDialogHandles {
+    list_allowlist: HWND,
+    list_agent_domains: HWND,
+}
+
+thread_local! {
+    static SETTINGS_DIALOG_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static SETTINGS_DIALOG_DONE: Cell<Option<bool>> = const { Cell::new(None) };
+    static SETTINGS_HANDLES: Cell<SettingsDialogHandles> = Cell::new(SettingsDialogHandles::default());
+}
+
+pub fn show_settings_dialog() {
+    let owner = tabs::with_state(|s| s.main_hwnd);
+    let snap = tabs::get_settings_snapshot();
+    let hinstance = unsafe { GetModuleHandleW(ptr::null()) };
+    let class_name = to_wide("OxynSettingsDialogClass");
+
+    SETTINGS_DIALOG_REGISTERED.with(|reg| {
+        if !reg.get() {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfnWndProc: Some(settings_dialog_wndproc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: ptr::null_mut(),
+                hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
+                hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
+                lpszMenuName: ptr::null(),
+                lpszClassName: class_name.as_ptr(),
+                hIconSm: ptr::null_mut(),
+            };
+            unsafe {
+                RegisterClassExW(&wc);
+            }
+            reg.set(true);
+        }
+    });
+
+    let dlg_w = 500;
+    let dlg_h = 460;
+    let (x, y) = unsafe {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if !owner.is_null() && GetWindowRect(owner, &mut rect) != 0 {
+            let cx = rect.left + (rect.right - rect.left - dlg_w) / 2;
+            let cy = rect.top + (rect.bottom - rect.top - dlg_h) / 2;
+            (cx.max(0), cy.max(0))
+        } else {
+            (
+                ((GetSystemMetrics(SM_CXSCREEN) - dlg_w) / 2).max(0),
+                ((GetSystemMetrics(SM_CYSCREEN) - dlg_h) / 2).max(0),
+            )
+        }
+    };
+
+    SETTINGS_DIALOG_DONE.with(|d| d.set(None));
+    let title_w = to_wide("Oxyn Settings");
+    let dlg = unsafe {
+        CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            class_name.as_ptr(),
+            title_w.as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x,
+            y,
+            dlg_w,
+            dlg_h,
+            owner,
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        )
+    };
+    if dlg.is_null() {
+        return;
+    }
+
+    let font = unsafe {
+        CreateFontW(
+            -14,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
+            to_wide("Segoe UI").as_ptr(),
+        )
+    };
+
+    let static_cls = to_wide("STATIC");
+    let btn_cls = to_wide("BUTTON");
+    let edit_cls = to_wide("EDIT");
+    let list_cls = to_wide("LISTBOX");
+
+    let mk = |cls: &[u16], text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: u16| -> HWND {
+        let tw = to_wide(text);
+        let hw = unsafe {
+            CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                tw.as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                x,
+                y,
+                w,
+                h,
+                dlg,
+                id as usize as HMENU,
+                hinstance,
+                ptr::null(),
+            )
+        };
+        if !hw.is_null() && !font.is_null() {
+            unsafe {
+                SendMessageW(hw, WM_SETFONT, font as WPARAM, 1);
+            }
+        }
+        hw
+    };
+
+    let chk_adblock = mk(
+        &btn_cls,
+        "Enable ad & tracker blocking (network + cosmetic)",
+        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        16,
+        14,
+        450,
+        22,
+        ID_SET_CHK_ADBLOCK,
+    );
+    let _ = mk(&static_cls, "Adblock per-site allowlist:", 0, 16, 42, 240, 18, 0);
+    let list_allowlist = mk(
+        &list_cls,
+        "",
+        WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY as u32,
+        16,
+        62,
+        340,
+        74,
+        ID_SET_LIST_ALLOWLIST,
+    );
+    let _ = mk(
+        &btn_cls,
+        "Remove",
+        WS_TABSTOP | BS_PUSHBUTTON as u32,
+        366,
+        62,
+        100,
+        28,
+        ID_SET_BTN_REM_ALLOWLIST,
+    );
+
+    let _ = mk(
+        &static_cls,
+        "Tab sleep timeout (seconds, 0 = off):",
+        0,
+        16,
+        148,
+        240,
+        20,
+        0,
+    );
+    let edit_sleep = mk(
+        &edit_cls,
+        &snap.sleep_timeout_secs.to_string(),
+        WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+        264,
+        144,
+        92,
+        24,
+        ID_SET_EDIT_SLEEP,
+    );
+    let _ = mk(
+        &static_cls,
+        "Pinned tabs: never sleep automatically.",
+        0,
+        16,
+        174,
+        440,
+        18,
+        0,
+    );
+
+    let chk_agent = mk(
+        &btn_cls,
+        "Enable local AI agent MCP server (127.0.0.1)",
+        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        16,
+        204,
+        440,
+        22,
+        ID_SET_CHK_AGENT,
+    );
+    let _ = mk(
+        &static_cls,
+        "Agent Always-Allow domains:",
+        0,
+        16,
+        232,
+        260,
+        18,
+        0,
+    );
+    let list_agent_domains = mk(
+        &list_cls,
+        "",
+        WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY as u32,
+        16,
+        252,
+        340,
+        96,
+        ID_SET_LIST_AGENT_DOMAINS,
+    );
+    let _ = mk(
+        &btn_cls,
+        "Remove",
+        WS_TABSTOP | BS_PUSHBUTTON as u32,
+        366,
+        252,
+        100,
+        28,
+        ID_SET_BTN_REM_AGENT_DOM,
+    );
+
+    let _ = mk(
+        &btn_cls,
+        "View Audit Log...",
+        WS_TABSTOP | BS_PUSHBUTTON as u32,
+        16,
+        372,
+        130,
+        30,
+        ID_SET_BTN_AUDIT,
+    );
+    let btn_save = mk(
+        &btn_cls,
+        "Save",
+        WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+        276,
+        372,
+        90,
+        30,
+        ID_SET_BTN_SAVE,
+    );
+    let _ = mk(
+        &btn_cls,
+        "Cancel",
+        WS_TABSTOP | BS_PUSHBUTTON as u32,
+        376,
+        372,
+        90,
+        30,
+        ID_SET_BTN_CANCEL,
+    );
+
+    unsafe {
+        SendMessageW(
+            chk_adblock,
+            BM_SETCHECK,
+            if snap.adblock_enabled { BST_CHECKED } else { BST_UNCHECKED } as WPARAM,
+            0,
+        );
+        SendMessageW(
+            chk_agent,
+            BM_SETCHECK,
+            if snap.agent_enabled { BST_CHECKED } else { BST_UNCHECKED } as WPARAM,
+            0,
+        );
+        for host in &snap.allowlist {
+            let w = to_wide(host);
+            SendMessageW(list_allowlist, LB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+        }
+        for dom in &snap.agent_allowed_domains {
+            let w = to_wide(dom);
+            SendMessageW(list_agent_domains, LB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+        }
+    }
+
+    SETTINGS_HANDLES.with(|h| {
+        h.set(SettingsDialogHandles {
+            list_allowlist,
+            list_agent_domains,
+        });
+    });
+
+    unsafe {
+        if !owner.is_null() {
+            EnableWindow(owner, 0);
+        }
+        ShowWindow(dlg, SW_SHOW);
+        SetForegroundWindow(dlg);
+        SetFocus(btn_save);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while SETTINGS_DIALOG_DONE.with(|d| d.get().is_none()) {
+            let gm = GetMessageW(&mut msg, ptr::null_mut(), 0, 0);
+            if gm <= 0 {
+                SETTINGS_DIALOG_DONE.with(|d| d.set(Some(false)));
+                break;
+            }
+            if IsDialogMessageW(dlg, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        let should_save = SETTINGS_DIALOG_DONE.with(|d| d.take()).unwrap_or(false);
+        if should_save {
+            let adblock_enabled = SendMessageW(chk_adblock, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
+            let agent_enabled = SendMessageW(chk_agent, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
+            let sleep_text = read_window_text(edit_sleep);
+            let sleep_timeout_secs = sleep_text
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(snap.sleep_timeout_secs);
+            let allowlist = read_listbox_items(list_allowlist);
+            let agent_allowed_domains = read_listbox_items(list_agent_domains);
+            tabs::apply_settings_update(tabs::SettingsSnapshot {
+                adblock_enabled,
+                allowlist,
+                sleep_timeout_secs,
+                agent_enabled,
+                agent_allowed_domains,
+            });
+        }
+
+        if !owner.is_null() {
+            EnableWindow(owner, 1);
+        }
+        DestroyWindow(dlg);
+        if !font.is_null() {
+            DeleteObject(font);
+        }
+        if !owner.is_null() {
+            SetForegroundWindow(owner);
+        }
+    }
+}
+
+fn read_listbox_items(list_hwnd: HWND) -> Vec<String> {
+    let mut out = Vec::new();
+    let count = unsafe { SendMessageW(list_hwnd, LB_GETCOUNT, 0, 0) } as isize;
+    for i in 0..count.max(0) {
+        let len = unsafe { SendMessageW(list_hwnd, LB_GETTEXTLEN, i as WPARAM, 0) } as isize;
+        if len > 0 && len < 4096 {
+            let mut buf = vec![0u16; (len + 1) as usize];
+            let copied = unsafe {
+                SendMessageW(
+                    list_hwnd,
+                    LB_GETTEXT,
+                    i as WPARAM,
+                    buf.as_mut_ptr() as LPARAM,
+                )
+            } as usize;
+            let s = String::from_utf16_lossy(&buf[..copied.min(buf.len())]);
+            if !s.trim().is_empty() {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+unsafe extern "system" fn settings_dialog_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = (wparam & 0xFFFF) as u16;
+            let notify = ((wparam >> 16) & 0xFFFF) as u32;
+            if notify != BN_CLICKED {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            let h = SETTINGS_HANDLES.with(|c| c.get());
+            match id {
+                ID_SET_BTN_REM_ALLOWLIST => {
+                    let sel = unsafe { SendMessageW(h.list_allowlist, LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        unsafe {
+                            SendMessageW(h.list_allowlist, LB_DELETESTRING, sel as WPARAM, 0);
+                        }
+                    }
+                    return 0;
+                }
+                ID_SET_BTN_REM_AGENT_DOM => {
+                    let sel = unsafe { SendMessageW(h.list_agent_domains, LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        unsafe {
+                            SendMessageW(h.list_agent_domains, LB_DELETESTRING, sel as WPARAM, 0);
+                        }
+                    }
+                    return 0;
+                }
+                ID_SET_BTN_AUDIT => {
+                    tabs::show_audit_log_dialog();
+                    return 0;
+                }
+                ID_SET_BTN_SAVE | 1 => {
+                    SETTINGS_DIALOG_DONE.with(|d| d.set(Some(true)));
+                    return 0;
+                }
+                ID_SET_BTN_CANCEL | 2 => {
+                    SETTINGS_DIALOG_DONE.with(|d| d.set(Some(false)));
+                    return 0;
+                }
+                _ => {}
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CLOSE => {
+            SETTINGS_DIALOG_DONE.with(|d| d.set(Some(false)));
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }

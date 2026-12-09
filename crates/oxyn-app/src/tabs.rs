@@ -46,6 +46,7 @@ pub struct ToolbarHandles {
     pub copy_token: HWND,
     pub audit: HWND,
     pub sandbox: HWND,
+    pub settings: HWND,
     pub new_tab: HWND,
     pub font: isize,
 }
@@ -347,6 +348,69 @@ pub fn copy_agent_token_to_clipboard() {
     if let Some((token, _url)) = token_and_url {
         window::copy_token_to_clipboard_with_auto_clear(&token);
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsSnapshot {
+    pub adblock_enabled: bool,
+    pub allowlist: Vec<String>,
+    pub sleep_timeout_secs: u64,
+    pub agent_enabled: bool,
+    pub agent_allowed_domains: Vec<String>,
+}
+
+pub fn get_settings_snapshot() -> SettingsSnapshot {
+    with_state(|s| SettingsSnapshot {
+        adblock_enabled: s.config.adblock_enabled,
+        allowlist: s.config.allowlist.clone(),
+        sleep_timeout_secs: s.config.sleep_timeout_secs,
+        agent_enabled: s.agent_handle.as_ref().is_some_and(|h| h.is_running()),
+        agent_allowed_domains: s.config.agent_allowed_domains.clone(),
+    })
+}
+
+pub fn apply_settings_update(next: SettingsSnapshot) {
+    let prev_allowed = with_state(|s| s.config.agent_allowed_domains.clone());
+    let was_running = with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()));
+
+    with_state_mut(|s| {
+        s.config.adblock_enabled = next.adblock_enabled;
+        s.config.allowlist = next.allowlist.clone();
+        s.config.sleep_timeout_secs = next.sleep_timeout_secs;
+        s.config.agent_enabled = next.agent_enabled;
+        s.config.agent_allowed_domains = next.agent_allowed_domains.clone();
+        s.manager
+            .set_sleep_timeout(Duration::from_secs(next.sleep_timeout_secs));
+        if let Some(handle) = s.agent_handle.as_ref()
+            && let Ok(mut policy) = handle.policy().write()
+        {
+            for old in &prev_allowed {
+                if !next.agent_allowed_domains.iter().any(|d| d == old) {
+                    policy.remove_allowed_domain(old);
+                }
+            }
+            for dom in &next.agent_allowed_domains {
+                policy.allow_domain(dom);
+            }
+        }
+        let persisted = s.config.to_persisted();
+        let _ = config::save_persisted_config(&config::config_file_path(), &persisted);
+    });
+
+    if let Some(lock) = cef_app::adblock_engine()
+        && let Ok(mut eng) = lock.write()
+    {
+        eng.set_enabled(next.adblock_enabled);
+        eng.set_allowlist(next.allowlist.iter().cloned());
+    }
+
+    if next.agent_enabled && !was_running {
+        start_agent_server();
+    } else if !next.agent_enabled && was_running {
+        kill_agent_server();
+    }
+
+    window::sync_chrome_ui();
 }
 
 pub fn show_audit_log_dialog() {
