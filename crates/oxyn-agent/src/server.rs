@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     audit::AuditLogger,
     bridge::{BrowserBridge, ConfirmDecision},
-    policy::{DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy, PermissionDecision},
+    policy::{DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy, PermissionDecision, sanitize_dialog_text},
     security::{
         RateLimiter, SessionToken, delete_token_file, validate_host_header, validate_origin_header,
         write_restricted_token_file,
@@ -591,8 +591,11 @@ impl OxynMcpService {
                 }
                 PermissionDecision::RequireConfirmation(reason) => {
                     let prompt = format!(
-                        "AI agent wants to click an element:\n\n{reason}\n\nElement: {} (<{}> '{}')",
-                        element_id, meta.tag, meta.label
+                        "AI agent wants to click an element:\n\n{}\n\nElement: {} (<{}> '{}')",
+                        sanitize_dialog_text(&reason),
+                        element_id,
+                        meta.tag,
+                        sanitize_dialog_text(&meta.label)
                     );
                     let action_key =
                         format!("click:{domain}:{element_id}:{}:{}", meta.tag, meta.label);
@@ -650,8 +653,11 @@ impl OxynMcpService {
                 }
                 PermissionDecision::RequireConfirmation(reason) => {
                     let prompt = format!(
-                        "AI agent wants to type text:\n\n{reason}\n\nElement: {} (type='{}', label='{}')",
-                        element_id, meta.input_type, meta.label
+                        "AI agent wants to type text:\n\n{}\n\nElement: {} (type='{}', label='{}')",
+                        sanitize_dialog_text(&reason),
+                        element_id,
+                        meta.input_type,
+                        sanitize_dialog_text(&meta.label)
                     );
                     let action_key = format!(
                         "type:{domain}:{element_id}:{}:{}",

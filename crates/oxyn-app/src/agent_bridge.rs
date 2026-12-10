@@ -599,4 +599,57 @@ mod tests {
         assert!(is_node_or_descendant(&doc, 10, 11));
         assert!(!is_node_or_descendant(&doc, 10, 99));
     }
+
+    #[test]
+    fn full_page_overlay_blocking_a_button_click_is_not_a_descendant_hit() {
+        // Hostile layout: a fixed full-page overlay div sits above the real button.
+        // A hit-test at the button center returns the overlay node, which is a
+        // sibling (not a descendant) of the button, so the click must be refused.
+        let doc = json!({
+            "backendNodeId": 1,
+            "children": [
+                {
+                    "backendNodeId": 5,
+                    "nodeName": "BUTTON"
+                },
+                {
+                    "backendNodeId": 7,
+                    "nodeName": "DIV"
+                }
+            ]
+        });
+        let hit_backend_id = 7;
+        let target_backend_id = 5;
+        let covered = !is_node_or_descendant(&doc, target_backend_id, hit_backend_id);
+        assert!(
+            covered,
+            "overlay hit must not be treated as the target element"
+        );
+
+        // A hit on a control inside the target is allowed.
+        let doc2 = json!({
+            "backendNodeId": 1,
+            "children": [
+                {
+                    "backendNodeId": 5,
+                    "children": [{ "backendNodeId": 51 }]
+                }
+            ]
+        });
+        assert!(is_node_or_descendant(&doc2, 5, 51));
+    }
+
+    #[test]
+    fn rejects_non_finite_and_viewport_edge_boxes() {
+        let nan = json!({ "model": { "border": [f64::NAN, 0.0, 10.0, f64::INFINITY, 10.0, 20.0, 0.0, 20.0] } });
+        assert!(extract_validated_box_center(&nan, Some((1280.0, 720.0)), "e1").is_err());
+
+        // Center exactly on the viewport edge is out of bounds.
+        let edge = json!({ "model": { "border": [1280.0, 100.0, 1300.0, 100.0, 1300.0, 120.0, 1280.0, 120.0] } });
+        assert!(extract_validated_box_center(&edge, Some((1280.0, 720.0)), "e2").is_err());
+
+        // No viewport metrics: fall back to negative/zero checks only.
+        let no_vp = json!({ "model": { "border": [100.0, 100.0, 200.0, 100.0, 200.0, 200.0, 100.0, 200.0] } });
+        assert_eq!(extract_validated_box_center(&no_vp, None, "e3").unwrap(), (150.0, 150.0));
+    }
 }

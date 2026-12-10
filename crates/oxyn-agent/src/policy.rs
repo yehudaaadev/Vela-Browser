@@ -238,6 +238,21 @@ impl DomainPolicy {
                 meta.label
             ));
         }
+        // Any non-http(s) target scheme (file:, oxyn:, about:, blob:, ...) is never a
+        // plain navigation the agent may follow on its own.
+        if !href_trimmed.is_empty()
+            && !href_lower.starts_with("http://")
+            && !href_lower.starts_with("https://")
+            && !href_trimmed.starts_with("//")
+            && !href_trimmed.starts_with('/')
+            && !href_trimmed.starts_with('#')
+            && !href_trimmed.starts_with('?')
+        {
+            return PermissionDecision::RequireConfirmation(format!(
+                "Non-web link scheme in click ('{}') on '{domain}'",
+                meta.label
+            ));
+        }
 
         let target_domain = if href_lower.starts_with("http://") || href_lower.starts_with("https://")
         {
@@ -526,6 +541,21 @@ pub fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Sanitizes untrusted page text before it is embedded in a native confirmation dialog.
+///
+/// A hostile page can put anything in element labels; the dialog must stay a single,
+/// bounded, single-spaced string so the label cannot forge dialog chrome or fake
+/// instructions to the user.
+pub fn sanitize_dialog_text(s: &str) -> String {
+    let collapsed: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = collapsed.split_whitespace().collect();
+    let joined = words.join(" ");
+    joined.chars().take(300).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,6 +786,37 @@ mod tests {
         assert!(!policy.has_valid_allow_once(action_b, t0 + Duration::from_secs(30)));
         assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(60)));
         assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn click_on_pseudo_and_local_href_schemes_never_passes_silently() {
+        let policy = DomainPolicy::new(["trusted.example"], Vec::<String>::new());
+        for href in [
+            "file:///C:/Windows/win.ini",
+            "oxyn://settings",
+            "about:blank",
+            "blob:https://trusted.example/abc",
+        ] {
+            let m = elem("a", "link", "Weird link", href, "https://trusted.example/", false, false);
+            assert!(
+                matches!(policy.evaluate_click(&m), PermissionDecision::RequireConfirmation(_)),
+                "href {href} must not click silently"
+            );
+        }
+        // Plain in-page relative links stay silent.
+        let rel = elem("a", "link", "Docs", "/docs", "https://trusted.example/", false, false);
+        assert_eq!(policy.evaluate_click(&rel), PermissionDecision::Allow);
+    }
+
+    #[test]
+    fn sanitize_dialog_text_flattens_hostile_labels() {
+        let hostile = "Allow\nalways\u{0a}\u{0007}\u{001b}[31mfake system message\u{001b}[0m\nand a very long line";
+        let out = sanitize_dialog_text(hostile);
+        assert!(!out.contains('\n') && !out.contains('\u{0007}'), "control chars survived: {out:?}");
+        assert!(out.chars().count() <= 300, "label exceeded dialog cap: {out:?}");
+        let long = format!("x{}", "a".repeat(500));
+        assert_eq!(sanitize_dialog_text(&long).chars().count(), 300);
+        assert_eq!(sanitize_dialog_text("  a   b  "), "a b");
     }
 
     #[test]
