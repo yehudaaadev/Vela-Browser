@@ -32,6 +32,11 @@ pub struct AppConfig {
     pub history_enabled: bool,
     pub developer_mode: bool,
     pub session_restore: SessionRestoreMode,
+    pub block_third_party_cookies: bool,
+    pub cookie_exceptions: Vec<String>,
+    pub https_first: bool,
+    pub clear_on_exit: bool,
+    pub private_window: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +55,10 @@ pub struct PersistedConfig {
     pub history_enabled: bool,
     pub developer_mode: bool,
     pub session_restore: SessionRestoreMode,
+    pub block_third_party_cookies: bool,
+    pub cookie_exceptions: Vec<String>,
+    pub https_first: bool,
+    pub clear_on_exit: bool,
 }
 
 impl Default for PersistedConfig {
@@ -69,6 +78,10 @@ impl Default for PersistedConfig {
             history_enabled: true,
             developer_mode: false,
             session_restore: SessionRestoreMode::Ask,
+            block_third_party_cookies: true,
+            cookie_exceptions: Vec::new(),
+            https_first: true,
+            clear_on_exit: false,
         }
     }
 }
@@ -93,6 +106,11 @@ impl AppConfig {
         let history_enabled = persisted.history_enabled;
         let developer_mode = persisted.developer_mode;
         let session_restore = persisted.session_restore;
+        let block_third_party_cookies = persisted.block_third_party_cookies;
+        let cookie_exceptions = persisted.cookie_exceptions;
+        let https_first = persisted.https_first;
+        let clear_on_exit = persisted.clear_on_exit;
+        let mut private_window = false;
         let mut start_urls: Vec<String> = Vec::new();
         let mut update_filters = false;
         let mut show_audit_log = false;
@@ -158,6 +176,8 @@ impl AppConfig {
                 show_audit_log = true;
             } else if arg == "--no-sandbox" {
                 no_sandbox = true;
+            } else if arg == "--private-window" {
+                private_window = true;
             }
         }
 
@@ -177,9 +197,14 @@ impl AppConfig {
             show_audit_log,
             no_sandbox,
             theme,
-            history_enabled,
+            history_enabled: if private_window { false } else { history_enabled },
             developer_mode,
-            session_restore,
+            session_restore: if private_window { SessionRestoreMode::Off } else { session_restore },
+            block_third_party_cookies,
+            cookie_exceptions,
+            https_first,
+            clear_on_exit,
+            private_window,
         }
     }
 
@@ -199,6 +224,10 @@ impl AppConfig {
             history_enabled: self.history_enabled,
             developer_mode: self.developer_mode,
             session_restore: self.session_restore,
+            block_third_party_cookies: self.block_third_party_cookies,
+            cookie_exceptions: self.cookie_exceptions.clone(),
+            https_first: self.https_first,
+            clear_on_exit: self.clear_on_exit,
         }
     }
 }
@@ -372,6 +401,26 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.session_restore = SessionRestoreMode::parse(&s);
                 }
             }
+            "block_third_party_cookies" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.block_third_party_cookies = b;
+                }
+            }
+            "cookie_exceptions" => {
+                if let Some(list) = parse_toml_string_array(val) {
+                    cfg.cookie_exceptions = list;
+                }
+            }
+            "https_first" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.https_first = b;
+                }
+            }
+            "clear_on_exit" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.clear_on_exit = b;
+                }
+            }
             _ => {}
         }
     }
@@ -394,7 +443,11 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          theme = \"{}\"\n\
          history_enabled = {}\n\
          developer_mode = {}\n\
-         session_restore = \"{}\"\n",
+         session_restore = \"{}\"\n\
+         block_third_party_cookies = {}\n\
+         cookie_exceptions = [{}]\n\
+         https_first = {}\n\
+         clear_on_exit = {}\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.adblock_enabled,
@@ -409,6 +462,10 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         cfg.history_enabled,
         cfg.developer_mode,
         cfg.session_restore.as_str(),
+        cfg.block_third_party_cookies,
+        format_toml_array(&cfg.cookie_exceptions),
+        cfg.https_first,
+        cfg.clear_on_exit,
     )
 }
 
@@ -607,6 +664,10 @@ mod tests {
             history_enabled: true,
             developer_mode: false,
             session_restore: SessionRestoreMode::Ask,
+            block_third_party_cookies: true,
+            cookie_exceptions: vec!["auth.example".to_string()],
+            https_first: true,
+            clear_on_exit: true,
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

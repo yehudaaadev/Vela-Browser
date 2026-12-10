@@ -184,6 +184,21 @@ fn route_oxyn_request(raw_url: &str, post_body: &[u8]) -> (i32, &'static str, St
         }
         "downloads" => (200, "text/html", render_downloads_html(is_dark)),
         "settings" => (200, "text/html", render_settings_html(is_dark)),
+        "https-warning" => {
+            let target = query_param(query_raw, "url").unwrap_or_default();
+            let host = query_param(query_raw, "host").unwrap_or_default();
+            (200, "text/html", render_https_warning_html(is_dark, &target, &host))
+        }
+        "api/https/bypass" => {
+            if let Some(host) = query_param(query_raw, "host") {
+                tabs::allow_http_for_session(&host);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/privacy/clear" => {
+            tabs::clear_browsing_data();
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
         "api/bookmarks/remove" => {
             if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u64>().ok()) {
                 tabs::remove_bookmark_by_id(id);
@@ -476,7 +491,24 @@ fn render_settings_html(is_dark: bool) -> String {
          <p>Use <strong>Menu &rarr; Settings</strong> for adblock, sleep timeout, allowlist, and agent settings.</p>\
          <h2>Site Permissions (Camera, Mic, Geolocation, Notifications)</h2>\
          {perm_rows}\
+         <h2>Privacy Data</h2>\
+         <p><button onclick=\"fetch('oxyn://api/privacy/clear',{{method:'POST'}}).then(()=>alert('Cleared cookies, cache, and history.'))\">Clear Browsing Data Now</button></p>\
          <p style=\"margin-top:16px\">Passwords: CEF's built-in password manager is disabled. Use an external password manager.</p>\
+         </div></body></html>",
+        base_css(is_dark),
+    )
+}
+
+fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str) -> String {
+    let safe_url = html_esc(http_url);
+    let safe_host = html_esc(host);
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>HTTPS Unavailable - Oxyn</title><style>{}</style></head>\
+         <body><div class=\"card\"><h1>HTTPS Connection Failed</h1>\
+         <p>Oxyn tried to connect securely to <code>{safe_host}</code> using HTTPS-first mode, but the secure connection failed.</p>\
+         <p>Target URL: <code>{safe_url}</code></p>\
+         <p><button onclick=\"history.back()\">Go Back</button> \
+         <button onclick=\"fetch('oxyn://api/https/bypass?host='+encodeURIComponent('{safe_host}'),{{method:'POST'}}).then(()=>{{location.href='{safe_url}'}})\">Proceed Anyway (Insecure HTTP)</button></p>\
          </div></body></html>",
         base_css(is_dark),
     )

@@ -14,9 +14,21 @@ use crate::{tabs, window};
 const SLEEP_PROBE_PREFIX: &str = "__OXYN_SLEEP_PROBE__:";
 
 static ADBLOCK: OnceLock<Arc<RwLock<AdblockEngine>>> = OnceLock::new();
+static COOKIE_POLICY: OnceLock<Arc<RwLock<oxyn_core::privacy::CookiePolicy>>> = OnceLock::new();
 
 pub fn init_adblock(engine: AdblockEngine) {
     let _ = ADBLOCK.set(Arc::new(RwLock::new(engine)));
+}
+
+pub fn init_cookie_policy(block_third_party: bool, exceptions: Vec<String>) {
+    let policy = oxyn_core::privacy::CookiePolicy::new(block_third_party, exceptions);
+    if let Some(lock) = COOKIE_POLICY.get() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = policy;
+        }
+    } else {
+        let _ = COOKIE_POLICY.set(Arc::new(RwLock::new(policy)));
+    }
 }
 
 pub fn adblock_engine() -> Option<&'static Arc<RwLock<AdblockEngine>>> {
@@ -43,6 +55,18 @@ wrap_app! {
                 // Avoid Windows DirectComposition GPU process breakpoint crashes (0x80000003)
                 // on certain display/virtual-adapter stacks while keeping D3D11 hardware GPU.
                 cmd.append_switch(Some(&disable_switch));
+            }
+            for sw in [
+                "disable-background-networking",
+                "disable-component-update",
+                "disable-sync",
+                "no-pings",
+                "disable-domain-reliability",
+            ] {
+                let s = CefString::from(sw);
+                if cmd.has_switch(Some(&s)) == 0 {
+                    cmd.append_switch(Some(&s));
+                }
             }
         }
 
@@ -352,8 +376,25 @@ wrap_request_handler! {
                     frame.load_url(Some(&cef_url));
                     return 1;
                 }
+                if let Some(upgraded) = tabs::maybe_upgrade_http_url(self.tab_id, &raw_url) {
+                    let cef_url = CefString::from(upgraded.as_str());
+                    frame.load_url(Some(&cef_url));
+                    return 1;
+                }
             }
             tabs::reset_tab_blocked(self.tab_id);
+            0
+        }
+
+        fn on_certificate_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cert_error: Errorcode,
+            _request_url: Option<&CefString>,
+            _ssl_info: Option<&mut Sslinfo>,
+            _callback: Option<&mut Callback>,
+        ) -> ::std::os::raw::c_int {
+            // Never silently bypass certificate errors.
             0
         }
 
@@ -392,6 +433,15 @@ wrap_resource_request_handler! {
     }
 
     impl ResourceRequestHandler {
+        fn cookie_access_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<CookieAccessFilter> {
+            Some(OxynCookieAccessFilter::new())
+        }
+
         fn on_before_resource_load(
             &self,
             _browser: Option<&mut Browser>,
@@ -402,11 +452,24 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
             };
+            let req_url = CefString::from(&req.url()).to_string();
+            let referrer = CefString::from(&req.referrer_url()).to_string();
+            if !referrer.is_empty() && !same_origin_url(&referrer, &req_url) {
+                let ref_cef = CefString::from(referrer.as_str());
+                req.set_referrer(
+                    Some(&ref_cef),
+                    ReferrerPolicy::from(
+                        sys::cef_referrer_policy_t::REFERRER_POLICY_ORIGIN_ONLY_ON_TRANSITION_CROSS_ORIGIN,
+                    ),
+                );
+            }
+            let x_client_data = CefString::from("X-Client-Data");
+            req.set_header_by_name(Some(&x_client_data), None, 1);
+
             let Some(engine_lock) = adblock_engine() else {
                 return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
             };
 
-            let req_url = CefString::from(&req.url()).to_string();
             let method = CefString::from(&req.method()).to_string();
             let res_type = map_resource_type(req.resource_type());
 
@@ -614,6 +677,18 @@ wrap_load_handler! {
             let Some(frame) = frame else {
                 return;
             };
+            if frame.is_main() != 0
+                && let Some((http_url, host)) = tabs::take_pending_http_upgrade(self.tab_id)
+            {
+                let warn_url = format!(
+                    "oxyn://https-warning?url={}&host={}",
+                    percent_encode_component(&http_url),
+                    percent_encode_component(&host)
+                );
+                let cef_warn = CefString::from(warn_url.as_str());
+                frame.load_url(Some(&cef_warn));
+                return;
+            }
 
             let error_text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed_url = failed_url.map(CefString::to_string).unwrap_or_default();
@@ -1026,4 +1101,69 @@ wrap_context_menu_handler! {
             }
         }
     }
+}
+
+wrap_cookie_access_filter! {
+    struct OxynCookieAccessFilter;
+
+    impl CookieAccessFilter {
+        fn can_send_cookie(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _cookie: Option<&Cookie>,
+        ) -> ::std::os::raw::c_int {
+            cookie_allowed_for_request(request)
+        }
+
+        fn can_save_cookie(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _response: Option<&mut Response>,
+            _cookie: Option<&Cookie>,
+        ) -> ::std::os::raw::c_int {
+            cookie_allowed_for_request(request)
+        }
+    }
+}
+
+fn cookie_allowed_for_request(request: Option<&mut Request>) -> ::std::os::raw::c_int {
+    let Some(req) = request else {
+        return 1;
+    };
+    let req_url = CefString::from(&req.url()).to_string();
+    let fp_url = CefString::from(&req.first_party_for_cookies()).to_string();
+    let Some(lock) = COOKIE_POLICY.get() else {
+        return 1;
+    };
+    let allowed = lock
+        .read()
+        .map(|p| p.is_cookie_allowed(&req_url, &fp_url))
+        .unwrap_or(true);
+    i32::from(allowed)
+}
+
+fn same_origin_url(a: &str, b: &str) -> bool {
+    let (Ok(ua), Ok(ub)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    ua.scheme() == ub.scheme()
+        && ua.host_str() == ub.host_str()
+        && ua.port_or_known_default() == ub.port_or_known_default()
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }

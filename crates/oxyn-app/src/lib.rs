@@ -107,18 +107,32 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
     adblock_engine.set_enabled(cfg.adblock_enabled);
     adblock_engine.set_allowlist(cfg.allowlist.iter().cloned());
     cef_app::init_adblock(adblock_engine);
+    cef_app::init_cookie_policy(cfg.block_third_party_cookies, cfg.cookie_exceptions.clone());
+
+    let mut cfg = cfg;
+    let is_private = cfg.private_window;
+    let clear_on_exit = cfg.clear_on_exit;
+    if is_private {
+        cfg.agent_enabled = false;
+        cfg.history_enabled = false;
+    }
 
     tabs::set_sandbox_active(sandbox_active);
     tabs::init_config(cfg);
 
     let user_data_dir = config::user_data_dir();
-    let _ = std::fs::create_dir_all(&user_data_dir);
-    let root_cache_path = cef::CefString::from(user_data_dir.to_string_lossy().as_ref());
+    let root_cache_path = if is_private {
+        cef::CefString::default()
+    } else {
+        let _ = std::fs::create_dir_all(&user_data_dir);
+        cef::CefString::from(user_data_dir.to_string_lossy().as_ref())
+    };
 
     let mut app = cef_app::OxynApp::new();
     let settings = Settings {
         no_sandbox: i32::from(!sandbox_active),
         root_cache_path,
+        persist_session_cookies: i32::from(!is_private),
         log_severity: cef::LogSeverity::from(sys::cef_log_severity_t::LOGSEVERITY_WARNING),
         ..Default::default()
     };
@@ -136,5 +150,12 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
     run_message_loop();
     tabs::kill_agent_server();
     shutdown();
+
+    if !is_private && clear_on_exit {
+        let _ = std::fs::remove_file(config::history_path());
+        for sub in ["Cache", "Code Cache", "GPUCache", "Default\\Cache", "Default\\Code Cache", "Default\\Network"] {
+            let _ = std::fs::remove_dir_all(user_data_dir.join(sub));
+        }
+    }
     Ok(())
 }

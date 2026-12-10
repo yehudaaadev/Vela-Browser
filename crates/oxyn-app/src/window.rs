@@ -26,7 +26,7 @@ use windows_sys::Win32::{
         },
         Input::KeyboardAndMouse::{
             EnableWindow, GetFocus, GetKeyState, SetFocus, VK_0, VK_1, VK_9, VK_A, VK_ADD,
-            VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F11, VK_F5, VK_K, VK_L, VK_OEM_MINUS,
+            VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F11, VK_F5, VK_K, VK_L, VK_N, VK_OEM_MINUS,
             VK_OEM_PLUS, VK_P, VK_RETURN, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
         },
         WindowsAndMessaging::{
@@ -83,6 +83,7 @@ const ID_MENU_HISTORY: u16 = 1103;
 const ID_MENU_DOWNLOADS: u16 = 1104;
 const ID_MENU_ABOUT: u16 = 1105;
 const ID_MENU_BOOKMARK_PAGE: u16 = 1106;
+const ID_MENU_PRIVATE: u16 = 1107;
 
 const ID_FIND_EDIT: u16 = 1201;
 const ID_FIND_PREV: u16 = 1202;
@@ -627,10 +628,15 @@ pub fn sync_address_bar(force: bool) {
         } else {
             " [UNSANDBOXED]"
         };
-        let win_title = if title.is_empty() || title == "Oxyn" {
-            format!("Oxyn{sandbox_tag}")
+        let private_tag = if tabs::is_private_window() {
+            " [Private]"
         } else {
-            format!("{title} - Oxyn{sandbox_tag}")
+            ""
+        };
+        let win_title = if title.is_empty() || title == "Oxyn" {
+            format!("Oxyn{private_tag}{sandbox_tag}")
+        } else {
+            format!("{title} - Oxyn{private_tag}{sandbox_tag}")
         };
         let wide = to_wide(&win_title);
         unsafe {
@@ -708,8 +714,16 @@ pub fn sync_nav_buttons() {
             InvalidateRect(shield_hwnd, ptr::null(), 0);
         }
         if !agent_hwnd.is_null() {
-            let label = to_wide(if agent_on { "Kill AI" } else { "AI:OFF" });
+            let private = tabs::is_private_window();
+            let label = to_wide(if private {
+                "Private"
+            } else if agent_on {
+                "Kill AI"
+            } else {
+                "AI:OFF"
+            });
             SetWindowTextW(agent_hwnd, label.as_ptr());
+            EnableWindow(agent_hwnd, i32::from(!private));
             InvalidateRect(agent_hwnd, ptr::null(), 0);
         }
         if !menu_hwnd.is_null() {
@@ -1183,6 +1197,7 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_MENU_BOOKMARK_PAGE => {
                         let _ = tabs::toggle_bookmark_active();
                     }
+                    ID_MENU_PRIVATE => tabs::spawn_private_window(),
                     ID_FIND_NEXT => {
                         let q = read_window_text(FIND_BAR_HWND.with(|c| c.get()));
                         tabs::find_in_active_tab(&q, true, false, true);
@@ -1467,6 +1482,10 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
                 tabs::reopen_closed_tab();
                 true
             }
+            VK_N => {
+                tabs::spawn_private_window();
+                true
+            }
             VK_TAB => {
                 tabs::cycle_tab(false);
                 true
@@ -1707,6 +1726,7 @@ fn show_main_menu(parent: HWND) {
             AppendMenuW(hmenu, MF_STRING, id as usize, w.as_ptr());
         };
         add_item(ID_MENU_NEWTAB, "New Tab\tCtrl+T");
+        add_item(ID_MENU_PRIVATE, "New Private Window\tCtrl+Shift+N");
         add_item(ID_MENU_BOOKMARK_PAGE, "Bookmark This Page\tCtrl+D");
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
         add_item(ID_MENU_BOOKMARKS, "Bookmarks");

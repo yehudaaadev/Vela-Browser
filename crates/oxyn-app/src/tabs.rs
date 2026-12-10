@@ -6,13 +6,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplFrame, Registration};
+use cef::{
+    Browser, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplFrame, ImplRequestContext,
+    Registration,
+};
 use oxyn_agent::{AgentServerConfig, AgentServerHandle, AgentTabInfo, AuditLogger, ElementRef};
 use oxyn_core::{
     bookmarks::{Bookmark, BookmarksStore},
     downloads::{DownloadRecord, DownloadStatus},
     history::{HistoryEntry, HistoryRange, HistoryStore},
     permissions::{PermissionDecision, PermissionKind, PermissionStore},
+    privacy::HttpsFirstPolicy,
     session::{SessionRestoreMode, SessionState, SessionTab},
 };
 pub use oxyn_tabs::{TabId, TabSleepState};
@@ -84,6 +88,8 @@ pub struct BrowserState {
     pub downloads: Vec<DownloadRecord>,
     pub cancelled_downloads: HashSet<u32>,
     pub closed_tabs: Vec<String>,
+    pub https_first: HttpsFirstPolicy,
+    pub pending_http_upgrade: HashMap<TabId, (String, String)>,
 }
 
 impl Default for BrowserState {
@@ -113,6 +119,11 @@ impl Default for BrowserState {
                 history_enabled: true,
                 developer_mode: false,
                 session_restore: SessionRestoreMode::Ask,
+                block_third_party_cookies: true,
+                cookie_exceptions: Vec::new(),
+                https_first: true,
+                clear_on_exit: false,
+                private_window: false,
             },
             agent_handle: None,
             sandbox_active: false,
@@ -123,6 +134,8 @@ impl Default for BrowserState {
             downloads: Vec::new(),
             cancelled_downloads: HashSet::new(),
             closed_tabs: Vec::new(),
+            https_first: HttpsFirstPolicy::new(true),
+            pending_http_upgrade: HashMap::new(),
         }
     }
 }
@@ -141,9 +154,14 @@ pub fn with_state_mut<R>(f: impl FnOnce(&mut BrowserState) -> R) -> R {
 
 pub fn init_config(cfg: AppConfig) {
     let bookmarks = BookmarksStore::load(&config::bookmarks_path());
-    let mut history = HistoryStore::load(&config::history_path());
-    history.enabled = cfg.history_enabled;
+    let mut history = if cfg.private_window {
+        HistoryStore::default()
+    } else {
+        HistoryStore::load(&config::history_path())
+    };
+    history.enabled = cfg.history_enabled && !cfg.private_window;
     let permissions = PermissionStore::load(&config::permissions_path());
+    let https_first = HttpsFirstPolicy::new(cfg.https_first);
     with_state_mut(|s| {
         s.manager
             .set_sleep_timeout(Duration::from_secs(cfg.sleep_timeout_secs));
@@ -151,6 +169,7 @@ pub fn init_config(cfg: AppConfig) {
         s.bookmarks = bookmarks;
         s.history = history;
         s.permissions = permissions;
+        s.https_first = https_first;
     });
 }
 
@@ -381,8 +400,13 @@ pub fn toggle_share_active_tab() {
 }
 
 pub fn start_agent_server() {
-    let already_running = with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()));
-    if already_running {
+    let (already_running, is_private) = with_state(|s| {
+        (
+            s.agent_handle.as_ref().is_some_and(|h| h.is_running()),
+            s.config.private_window,
+        )
+    });
+    if already_running || is_private {
         return;
     }
 
@@ -1130,6 +1154,9 @@ pub fn request_close_all() -> bool {
 }
 
 pub fn save_session() {
+    if with_state(|s| s.config.private_window) {
+        return;
+    }
     let session = with_state(|s| {
         let mut tabs = Vec::new();
         let mut active_index = 0;
@@ -1209,7 +1236,7 @@ pub fn bookmarks_snapshot() -> Vec<Bookmark> {
 
 pub fn record_history(url: &str, title: &str) {
     with_state_mut(|s| {
-        if !s.history.enabled {
+        if s.config.private_window || !s.history.enabled {
             return;
         }
         s.history.record(url, title);
@@ -1482,4 +1509,58 @@ pub fn remove_permission(origin: &str, kind: PermissionKind) {
 
 pub fn permissions_snapshot() -> PermissionStore {
     with_state(|s| s.permissions.clone())
+}
+
+pub fn is_private_window() -> bool {
+    with_state(|s| s.config.private_window)
+}
+
+pub fn maybe_upgrade_http_url(tab_id: TabId, raw_url: &str) -> Option<String> {
+    with_state_mut(|s| {
+        let upgraded = s.https_first.maybe_upgrade_url(raw_url)?;
+        if let Ok(parsed) = url::Url::parse(raw_url)
+            && let Some(host) = parsed.host_str()
+        {
+            s.pending_http_upgrade
+                .insert(tab_id, (raw_url.to_string(), host.to_ascii_lowercase()));
+        }
+        Some(upgraded)
+    })
+}
+
+pub fn take_pending_http_upgrade(tab_id: TabId) -> Option<(String, String)> {
+    with_state_mut(|s| s.pending_http_upgrade.remove(&tab_id))
+}
+
+pub fn allow_http_for_session(host: &str) {
+    with_state_mut(|s| s.https_first.allow_http_for_session(host));
+}
+
+pub fn clear_browsing_data() {
+    let _ = clear_history(HistoryRange::AllTime);
+    if let Some(ctx) = cef::request_context_get_global_context()
+        && let Some(cm) = ctx.cookie_manager(None)
+    {
+        let _ = cm.delete_cookies(None, None, None);
+    }
+    let browser = with_state(|s| {
+        s.manager
+            .active_tab()
+            .and_then(|id| s.runtime.get(&id))
+            .and_then(|r| r.browser.clone())
+    });
+    if let Some(b) = browser
+        && let Some(host) = b.host()
+    {
+        let method = cef::CefString::from("Network.clearBrowserCache");
+        let _ = host.execute_dev_tools_method(0, Some(&method), None);
+    }
+}
+
+pub fn spawn_private_window() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe)
+            .arg("--private-window")
+            .spawn();
+    }
 }
