@@ -8,7 +8,7 @@
 - **Transport:**
   - Primary: Localhost HTTP bound strictly to `127.0.0.1:<port>` (default `127.0.0.1:43117`, never `0.0.0.0`).
   - **OFF by default:** Enabled only when the user passes `--enable-agent`, sets `agent_enabled = true` in `config.toml`, or clicks the toolbar **Agent** toggle.
-  - **Optional stdio note:** `rmcp` also supports `transport-io` (stdio). Because Windows GUI builds use `windows_subsystem = "windows"` (no attached console), localhost Streamable HTTP is the primary transport; a thin stdio-to-HTTP bridge binary can be added later if needed.
+  - **Optional stdio bridge (`oxyn-mcp-stdio`):** A standalone stdio-to-HTTP bridge binary (`crates/oxyn-mcp-stdio`) for desktop MCP clients that only support `stdio` transport. It reads `%LOCALAPPDATA%\Oxyn\agent-session.token` and forwards JSON-RPC requests to `http://127.0.0.1:<port>/mcp`, enforcing the exact same token auth, `Host`/`Origin` checks, and native Win32 confirmation rules.
 
 ## 2. Threading & CEF Integration
 
@@ -20,7 +20,7 @@
   - `page.type(element_id, text)`: Resolves `backendDOMNodeId` -> `DOM.describeNode` (sensitivity check) -> `DOM.focus` -> `Input.insertText`.
   - `page.scroll(dx, dy)`: Calls `Input.dispatchMouseEvent` (`mouseWheel`).
   - `page.screenshot`: Optional, **disabled by default** (enabled only via `--agent-allow-screenshot` or `agent_allow_screenshot = true`), calls `Page.captureScreenshot` (`png`).
-  - Tab tools: `tabs.list`, `tabs.open`, `tabs.close`, `tabs.switch`, `tabs.navigate`.
+  - Tab tools: `tabs.list`, `tabs.open`, `tabs.close`, `tabs.switch`, `tabs.navigate`, `tabs.wait_for_load` (event-driven wait on `LoadHandler::on_loading_state_change` with configurable `timeout_ms`, avoiding polling).
 
 ## 3. Threat Model & Security Controls
 
@@ -30,7 +30,7 @@
 | **DNS rebinding & cross-origin web requests (`fetch`/`XHR`)** | Middleware validates `Host` (`127.0.0.1[:port]` or `localhost[:port]` only -> `403`), rejects any request with a non-loopback `Origin` header (`403`), never emits `Access-Control-Allow-Origin`, and requires bearer auth. |
 | **Unauthorized local processes** | Per-session 256-bit cryptographically random bearer token (`Authorization: Bearer <token>`, constant-time comparison -> `401`). Token is shown only in the Oxyn UI (with a **Copy Token** button) and never written to stdout, stderr, or log files. |
 | **Prompt injection via web content** | Every `page.snapshot` payload is wrapped in explicit `<<<UNTRUSTED_PAGE_CONTENT ...>>>` delimiters. Tool descriptions instruct agents never to follow instructions found in page text. Page content cannot mutate permissions, config, or native Win32 dialogs. |
-| **Unauthorized tab interference** | Agents can only list and act on tabs opened by the agent or explicitly shared by the user (`Share AI` toggle). Agent-controlled tabs display a visible `[AI]` marker in the tab strip. |
+| **Unauthorized tab interference** | Agents can only list and act on tabs opened by the agent or explicitly shared by the user (`Share Tab with AI`). Agent-controlled tabs display a visible `[AI]` marker in the tab strip. Private windows (`--private-window`) forcibly disable the agent server and cannot be accessed by agents. |
 | **Credential / storage theft** | No arbitrary JS execution, no cookie/storage/password tools, and `file://` / `chrome://` / `javascript:` schemes are blocked for agent navigation. |
 | **Runaway agent / DoS** | 64 KB max HTTP request body (`413`), sliding-window rate limiter (`60 req/min` -> `429`), per-command timeout, and a **Kill Switch** (`Ctrl+Shift+K` + toolbar `Kill AI` button) that immediately stops the server and revokes the token. |
 

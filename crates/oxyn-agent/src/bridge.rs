@@ -43,6 +43,9 @@ pub trait BrowserBridge: Send + Sync + 'static {
     fn close_tab(&self, tab_id: u32) -> Result<(), String>;
     fn switch_tab(&self, tab_id: u32) -> Result<(), String>;
     fn navigate_tab(&self, tab_id: u32, url: &str) -> Result<AgentTabInfo, String>;
+    fn wait_for_load(&self, _tab_id: u32, _timeout_ms: u64) -> Result<AgentTabInfo, String> {
+        Err("wait_for_load is not supported by this bridge".to_string())
+    }
     fn snapshot_tab(&self, tab_id: u32) -> Result<SnapshotResult, String>;
     fn inspect_element(&self, tab_id: u32, element_id: &str) -> Result<ElementMetadata, String>;
     fn click_element(&self, tab_id: u32, element_id: &str) -> Result<String, String>;

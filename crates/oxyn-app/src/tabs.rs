@@ -90,6 +90,7 @@ pub struct BrowserState {
     pub closed_tabs: Vec<String>,
     pub https_first: HttpsFirstPolicy,
     pub pending_http_upgrade: HashMap<TabId, (String, String)>,
+    pub load_waiters: HashMap<TabId, Vec<std::sync::mpsc::SyncSender<()>>>,
 }
 
 impl Default for BrowserState {
@@ -136,6 +137,7 @@ impl Default for BrowserState {
             closed_tabs: Vec::new(),
             https_first: HttpsFirstPolicy::new(true),
             pending_http_upgrade: HashMap::new(),
+            load_waiters: HashMap::new(),
         }
     }
 }
@@ -901,17 +903,81 @@ pub fn update_tab_favicon(tab_id: TabId, favicon: Option<String>) {
 }
 
 pub fn update_tab_loading(tab_id: TabId, is_loading: bool, can_go_back: bool, can_go_forward: bool) {
-    let is_active = with_state_mut(|s| {
+    let (is_active, waiters) = with_state_mut(|s| {
         if let Some(rt) = s.runtime.get_mut(&tab_id) {
             rt.is_loading = is_loading;
             rt.can_go_back = can_go_back;
             rt.can_go_forward = can_go_forward;
         }
-        s.manager.active_tab() == Some(tab_id)
+        let waiters = if !is_loading {
+            s.load_waiters.remove(&tab_id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (s.manager.active_tab() == Some(tab_id), waiters)
     });
+    for tx in waiters {
+        let _ = tx.try_send(());
+    }
     if is_active {
         window::sync_nav_buttons();
     }
+}
+
+pub fn register_agent_load_waiter(
+    tab_id: TabId,
+) -> Result<Result<AgentTabInfo, std::sync::mpsc::Receiver<()>>, String> {
+    with_state_mut(|s| {
+        let rt = s
+            .runtime
+            .get(&tab_id)
+            .ok_or_else(|| format!("Tab {} not found", tab_id.0))?;
+        if !rt.agent_controlled {
+            return Err(format!("Tab {} is not shared with the agent", tab_id.0));
+        }
+        if !rt.is_loading {
+            let tab = s
+                .manager
+                .get(tab_id)
+                .ok_or_else(|| format!("Tab {} not found", tab_id.0))?;
+            let info = AgentTabInfo {
+                tab_id: tab.id.0,
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                active: s.manager.active_tab() == Some(tab.id),
+                slept: tab.sleep_state == TabSleepState::Slept,
+                pinned: tab.pinned,
+            };
+            return Ok(Ok(info));
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        s.load_waiters.entry(tab_id).or_default().push(tx);
+        Ok(Err(rx))
+    })
+}
+
+pub fn get_agent_tab_info(tab_id: TabId) -> Result<AgentTabInfo, String> {
+    with_state(|s| {
+        let rt = s
+            .runtime
+            .get(&tab_id)
+            .ok_or_else(|| format!("Tab {} not found", tab_id.0))?;
+        if !rt.agent_controlled {
+            return Err(format!("Tab {} is not shared with the agent", tab_id.0));
+        }
+        let tab = s
+            .manager
+            .get(tab_id)
+            .ok_or_else(|| format!("Tab {} not found", tab_id.0))?;
+        Ok(AgentTabInfo {
+            tab_id: tab.id.0,
+            title: tab.title.clone(),
+            url: tab.url.clone(),
+            active: s.manager.active_tab() == Some(tab.id),
+            slept: tab.sleep_state == TabSleepState::Slept,
+            pinned: tab.pinned,
+        })
+    })
 }
 
 pub fn increment_tab_blocked(tab_id: TabId) {

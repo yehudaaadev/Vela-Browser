@@ -100,6 +100,20 @@ impl BrowserBridge for OxynBrowserBridge {
         })?
     }
 
+    fn wait_for_load(&self, tab_id: u32, timeout_ms: u64) -> Result<AgentTabInfo, String> {
+        let state = run_on_ui(UI_TIMEOUT, move || {
+            tabs::register_agent_load_waiter(TabId(tab_id))
+        })??;
+        match state {
+            Ok(info) => Ok(info),
+            Err(rx) => {
+                rx.recv_timeout(Duration::from_millis(timeout_ms))
+                    .map_err(|_| format!("Timed out waiting for tab {tab_id} to finish loading"))?;
+                run_on_ui(UI_TIMEOUT, move || tabs::get_agent_tab_info(TabId(tab_id)))?
+            }
+        }
+    }
+
     fn snapshot_tab(&self, tab_id: u32) -> Result<SnapshotResult, String> {
         let ax_tree = cdp_call(tab_id, "Accessibility.getFullAXTree", json!({}))?;
         let (page_url, page_title) =

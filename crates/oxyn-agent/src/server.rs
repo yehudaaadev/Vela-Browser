@@ -302,6 +302,14 @@ struct NavigateTabParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct WaitForLoadParams {
+    /// Numeric ID of an agent-controlled or user-shared tab.
+    tab_id: u32,
+    /// Maximum wait time in milliseconds (default 15000, range 100..60000).
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ClickParams {
     /// Numeric ID of an agent-controlled or user-shared tab.
     tab_id: u32,
@@ -476,6 +484,37 @@ impl OxynMcpService {
         let res = tokio::task::spawn_blocking(move || {
             ctx.check_navigation_permission("tabs.navigate", Some(tab_id), &url)?;
             ctx.bridge.navigate_tab(tab_id, &url)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("Bridge task failed: {e}"), None))?;
+
+        match res {
+            Ok(tab) => {
+                let json = serde_json::to_string_pretty(&tab)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                Ok(CallToolResult::success(vec![Content::text(json)]))
+            }
+            Err(err) => Err(McpError::invalid_params(err, None)),
+        }
+    }
+
+    #[tool(
+        name = "tabs.wait_for_load",
+        description = "Wait until an agent-controlled tab finishes loading (event-driven, up to timeout_ms, default 15000)."
+    )]
+    async fn tabs_wait_for_load(
+        &self,
+        Parameters(params): Parameters<WaitForLoadParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let tab_id = params.tab_id;
+        let timeout_ms = params.timeout_ms.unwrap_or(15_000).clamp(100, 60_000);
+        let res = tokio::task::spawn_blocking(move || {
+            let domain = tab_domain(&*ctx.bridge, tab_id);
+            let out = ctx.bridge.wait_for_load(tab_id, timeout_ms);
+            ctx.audit
+                .record("tabs.wait_for_load", Some(tab_id), &domain, "wait_for_load", out.is_ok());
+            out
         })
         .await
         .map_err(|e| McpError::internal_error(format!("Bridge task failed: {e}"), None))?;
