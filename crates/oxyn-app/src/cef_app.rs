@@ -794,6 +794,16 @@ wrap_life_span_handler! {
         ) -> ::std::os::raw::c_int {
             let url = target_url.map(CefString::to_string).unwrap_or_default();
             if !url.is_empty() {
+                let lower = url.trim_start().to_ascii_lowercase();
+                // A web page must not be able to open internal pages in a new tab
+                // (spoofing / forced state changes) or script URLs through a popup.
+                if crate::scheme::is_internal_oxyn_url(&url)
+                    || lower.starts_with("javascript:")
+                    || lower.starts_with("data:")
+                {
+                    eprintln!("[oxyn] Blocked popup to disallowed scheme/URL");
+                    return 1;
+                }
                 // on_before_popup runs on the CEF IO thread; marshal UI state mutation to the UI thread.
                 let mut task = OpenTabTask::new(url);
                 post_task(ThreadId::UI, Some(&mut task));

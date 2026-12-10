@@ -56,6 +56,26 @@ pub fn is_internal_oxyn_url(url: &str) -> bool {
     url.trim_start().to_ascii_lowercase().starts_with("oxyn://")
 }
 
+/// Pure gate for the scheme factory: decides whether an `oxyn://` resource may be served.
+///
+/// * A non-empty referrer must itself be an `oxyn://` page, so web content cannot
+///   embed/fetch internal pages (defence in depth with `on_before_browse`).
+/// * Sub-frames may only load `oxyn://api/` (used by internal pages), never page HTML.
+fn may_serve_oxyn(referrer: &str, is_main_frame: bool, url: &str) -> bool {
+    if !referrer.is_empty() && !is_internal_oxyn_url(referrer) {
+        return false;
+    }
+    if !is_main_frame && !url.to_ascii_lowercase().starts_with("oxyn://api/") {
+        return false;
+    }
+    true
+}
+
+/// Internal pages are short. Reject absurd URLs before parsing query parameters.
+const MAX_INTERNAL_URL_LEN: usize = 8192;
+/// Mutating `oxyn://api/` calls may carry a bookmark import; cap it at 4 MiB.
+const MAX_API_POST_BYTES: usize = 4 * 1024 * 1024;
+
 wrap_scheme_handler_factory! {
     struct OxynSchemeHandlerFactory;
 
@@ -77,15 +97,18 @@ wrap_scheme_handler_factory! {
             let is_main = frame.map(|f| f.is_main() != 0).unwrap_or(false);
 
             // Prevent external web pages from embedding or fetching oxyn:// resources.
-            if !referrer.is_empty() && !is_internal_oxyn_url(&referrer) {
-                return None;
-            }
-            if !is_main && !url.to_ascii_lowercase().starts_with("oxyn://api/") {
+            if !may_serve_oxyn(&referrer, is_main, &url) {
                 return None;
             }
 
-            let body_bytes = read_post_bytes(req);
-            let (status, mime, body) = route_oxyn_request(&url, &body_bytes);
+            let method = CefString::from(&req.method()).to_string();
+            let is_post = method.eq_ignore_ascii_case("POST");
+            let body_bytes = if is_post {
+                read_post_bytes(req)
+            } else {
+                Vec::new()
+            };
+            let (status, mime, body) = route_oxyn_request(&url, is_post, &body_bytes);
             Some(OxynResourceHandler::new(
                 status,
                 mime.to_string(),
@@ -186,7 +209,18 @@ wrap_resource_handler! {
     }
 }
 
-fn route_oxyn_request(raw_url: &str, post_body: &[u8]) -> (i32, &'static str, String) {
+fn route_oxyn_request(
+    raw_url: &str,
+    is_post: bool,
+    post_body: &[u8],
+) -> (i32, &'static str, String) {
+    if raw_url.len() > MAX_INTERNAL_URL_LEN {
+        return (
+            414,
+            "application/json",
+            "{\"ok\":false,\"error\":\"uri too long\"}".to_string(),
+        );
+    }
     let trimmed = raw_url.trim();
     let without_scheme = trimmed
         .strip_prefix("oxyn://")
@@ -197,6 +231,25 @@ fn route_oxyn_request(raw_url: &str, post_body: &[u8]) -> (i32, &'static str, St
         .map(|(p, q)| (p, q.split('#').next().unwrap_or("")))
         .unwrap_or((without_scheme.split('#').next().unwrap_or(""), ""));
     let path = path_raw.trim_end_matches('/');
+
+    // Every state-changing route lives under `oxyn://api/`. Require POST so a plain
+    // GET (image tag, link, prefetch, typed URL) can never mutate browser data.
+    if path.starts_with("api/") {
+        if !is_post {
+            return (
+                405,
+                "application/json",
+                "{\"ok\":false,\"error\":\"method not allowed; use POST\"}".to_string(),
+            );
+        }
+        if post_body.len() > MAX_API_POST_BYTES {
+            return (
+                413,
+                "application/json",
+                "{\"ok\":false,\"error\":\"payload too large\"}".to_string(),
+            );
+        }
+    }
 
     let is_dark = tabs::with_state(|s| s.config.theme.is_dark());
     let sandbox_active = tabs::is_sandbox_active();
@@ -362,6 +415,18 @@ fn html_esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Escapes a URL for an `href` and refuses anything that is not http(s).
+/// Internal pages render stored URLs; a `javascript:`/`data:` value must never
+/// become a clickable link inside the `oxyn://` origin.
+fn safe_href(url: &str) -> String {
+    let lower = url.trim_start().to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        html_esc(url)
+    } else {
+        "#".to_string()
+    }
+}
+
 fn base_css(is_dark: bool) -> &'static str {
     if is_dark {
         "body{font-family:'Segoe UI',sans-serif;background:#111418;color:#e6edf3;margin:0;padding:24px;line-height:1.5}\
@@ -417,7 +482,7 @@ fn render_bookmarks_html(is_dark: bool) -> String {
             "<div class=\"row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;opacity:.7\">{u}</div></div>\
              <button onclick=\"fetch('oxyn://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">Remove</button></div>",
             id = b.id,
-            u = html_esc(&b.url),
+            u = safe_href(&b.url),
             t = html_esc(&b.title)
         ));
     }
@@ -440,7 +505,7 @@ fn render_history_html(is_dark: bool, query: &str) -> String {
     for e in entries {
         rows.push_str(&format!(
             "<div class=\"row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;opacity:.7\">{u}</div></div></div>",
-            u = html_esc(&e.url),
+            u = safe_href(&e.url),
             t = html_esc(&e.title)
         ));
     }
@@ -521,7 +586,7 @@ fn render_settings_html(is_dark: bool) -> String {
             };
             perm_rows.push_str(&format!(
                 "<div class=\"row\"><div><code>{}</code> · {} ({:?})</div>\
-                 <button onclick=\"fetch('oxyn://api/permissions/remove?origin='+encodeURIComponent('{}')+'&kind={}',{{method:'POST'}}).then(()=>location.reload())\">Remove</button></div>",
+                 <button class=\"oxyn-perm-remove\" data-origin=\"{}\" data-kind=\"{}\">Remove</button></div>",
                 html_esc(&origin),
                 kind.label(),
                 dec,
@@ -542,7 +607,14 @@ fn render_settings_html(is_dark: bool) -> String {
          <h2>Privacy Data</h2>\
          <p><button onclick=\"fetch('oxyn://api/privacy/clear',{{method:'POST'}}).then(()=>alert('Cleared cookies, cache, and history.'))\">Clear Browsing Data Now</button></p>\
          <p style=\"margin-top:16px\">Passwords: CEF's built-in password manager is disabled. Use an external password manager.</p>\
-         </div></body></html>",
+         </div>\
+         <script>(function(){{\
+            document.querySelectorAll('.oxyn-perm-remove').forEach(function(btn){{\
+                btn.addEventListener('click',function(){{\
+                    fetch('oxyn://api/permissions/remove?origin='+encodeURIComponent(btn.dataset.origin)+'&kind='+encodeURIComponent(btn.dataset.kind),{{method:'POST'}}).then(function(){{location.reload();}});\
+                }});\
+            }});\
+         }})();</script></body></html>",
         base_css(is_dark),
     )
 }
@@ -550,13 +622,32 @@ fn render_settings_html(is_dark: bool) -> String {
 fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str) -> String {
     let safe_url = html_esc(http_url);
     let safe_host = html_esc(host);
+    // Only a plain http(s) target may be resumed. The target is passed through data
+    // attributes (never interpolated into a JS string), so quotes in the URL cannot
+    // break out of the click handler and run script in the oxyn:// origin.
+    let proceed = if http_url.trim_start().to_ascii_lowercase().starts_with("http://") {
+        "<button id=\"oxyn-proceed\" data-host=\"HOST\" data-url=\"URL\">Proceed Anyway (Insecure HTTP)</button>"
+            .replace("HOST", &safe_host)
+            .replace("URL", &safe_url)
+    } else {
+        String::new()
+    };
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>HTTPS Unavailable - Oxyn</title><style>{}</style></head>\
          <body><div class=\"card\"><h1>HTTPS Connection Failed</h1>\
          <p>Oxyn tried to connect securely to <code>{safe_host}</code> using HTTPS-first mode, but the secure connection failed.</p>\
          <p>Target URL: <code>{safe_url}</code></p>\
-         <p><button onclick=\"history.back()\">Go Back</button> \
-         <button onclick=\"fetch('oxyn://api/https/bypass?host='+encodeURIComponent('{safe_host}'),{{method:'POST'}}).then(()=>{{location.href='{safe_url}'}})\">Proceed Anyway (Insecure HTTP)</button></p>\
+         <p><button id=\"oxyn-back\">Go Back</button> {proceed}</p>\
+         <script>(function(){{\
+            var back=document.getElementById('oxyn-back');\
+            if(back)back.addEventListener('click',function(){{history.back();}});\
+            var b=document.getElementById('oxyn-proceed');\
+            if(b)b.addEventListener('click',function(){{\
+                fetch('oxyn://api/https/bypass?host='+encodeURIComponent(b.dataset.host),{{method:'POST'}}).then(function(){{\
+                    location.href=b.dataset.url;\
+                }});\
+            }});\
+         }})();</script>\
          </div></body></html>",
         base_css(is_dark),
     )
@@ -650,6 +741,17 @@ mod tests {
     }
 
     #[test]
+    fn internal_page_scripts_have_no_format_leftovers() {
+        for html in [
+            render_settings_html(true),
+            render_https_warning_html(false, "http://a.example/", "a.example"),
+        ] {
+            assert!(!html.contains("{{"), "unformatted brace in {html}");
+            assert!(!html.contains("}}"), "unformatted brace in {html}");
+        }
+    }
+
+    #[test]
     fn crash_page_escapes_urls_and_only_links_http() {
         let hostile = "https://example.com/\"'><script>alert(1)</script>";
         let html = render_crash_html(true, hostile, "Renderer process crashed");
@@ -658,6 +760,66 @@ mod tests {
 
         let js = render_crash_html(false, "javascript:alert(1)", "crash");
         assert!(!js.contains("href=\"javascript:"));
+    }
+
+    #[test]
+    fn api_routes_refuse_get_and_unknown_api_is_404() {
+        let (status, _mime, body) =
+            route_oxyn_request("oxyn://api/downloads/cancel?id=1", false, b"");
+        assert_eq!(status, 405);
+        assert!(body.contains("method not allowed"));
+
+        let (status, _, _) = route_oxyn_request("oxyn://api/downloads/cancel?id=1", true, b"");
+        assert_eq!(status, 200);
+
+        let (status, _, _) = route_oxyn_request("oxyn://api/does-not-exist", true, b"");
+        assert_eq!(status, 404);
+
+        let too_long = format!("oxyn://history?q={}", "a".repeat(MAX_INTERNAL_URL_LEN));
+        let (status, _, _) = route_oxyn_request(&too_long, false, b"");
+        assert_eq!(status, 414);
+    }
+
+    #[test]
+    fn scheme_factory_gate_blocks_web_referrers_and_internal_subframes() {
+        // Web page embedding/fetching oxyn:// pages.
+        assert!(!may_serve_oxyn("https://evil.example/", true, "oxyn://bookmarks"));
+        assert!(!may_serve_oxyn("https://evil.example/", false, "oxyn://api/privacy/clear"));
+        // Typed navigation has no referrer.
+        assert!(may_serve_oxyn("", true, "oxyn://newtab"));
+        // Internal pages may use the api from a subframe, but not render page HTML.
+        assert!(may_serve_oxyn("oxyn://bookmarks", false, "oxyn://api/bookmarks/remove"));
+        assert!(!may_serve_oxyn("oxyn://bookmarks", false, "oxyn://settings"));
+        // Internal main-frame navigation is fine.
+        assert!(may_serve_oxyn("oxyn://newtab", true, "oxyn://settings"));
+    }
+
+    #[test]
+    fn safe_href_only_allows_http_and_https() {
+        assert_eq!(safe_href("https://a.example/x?a=1&b=2"), "https://a.example/x?a=1&amp;b=2");
+        assert_eq!(safe_href("http://a.example/"), "http://a.example/");
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///C:/Windows/System32/",
+            " \tjavascript:alert(1)",
+        ] {
+            assert_eq!(safe_href(bad), "#", "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn https_warning_keeps_target_out_of_script_and_requires_http() {
+        let hostile = "http://ex.example/'+alert(1)+'?q=\"x\"";
+        let html = render_https_warning_html(true, hostile, "ex.example");
+        // The raw quote/plus sequence must not appear unescaped inside the page script.
+        assert!(!html.contains("'+alert(1)+'"));
+        assert!(html.contains("data-url="));
+        assert!(html.contains("&#39;+alert(1)+&#39;"));
+
+        let js = render_https_warning_html(false, "javascript:alert(1)", "x");
+        assert!(!js.contains("id=\"oxyn-proceed\""));
+        assert!(!js.contains("data-url"));
     }
 }
 
