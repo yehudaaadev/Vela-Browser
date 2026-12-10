@@ -2,6 +2,7 @@ pub mod agent_bridge;
 pub mod cdp;
 pub mod cef_app;
 pub mod config;
+pub mod crash;
 pub mod scheme;
 pub mod tabs;
 pub mod theme;
@@ -76,8 +77,17 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         && !sandbox_info.is_null()
         && !cfg.no_sandbox;
 
+    crash::install_panic_hook();
+    crash::begin_session();
+
     if !sandbox_active {
         if !cfg!(debug_assertions) && !cfg.no_sandbox {
+            crash::record_event(
+                "startup_refused",
+                "",
+                "release build without CEF sandbox; refused to start",
+            );
+            crash::end_session();
             return Err(
                 "Refusing to run release build without CEF sandbox. Run the bundled oxyn-app.exe (via bootstrap.exe) or pass --no-sandbox explicitly."
                     .to_string(),
@@ -170,12 +180,15 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         sandbox_info.cast(),
     ) != 1
     {
+        crash::record_event("cef_init_failed", "", "cef::initialize did not return success");
+        crash::end_session();
         return Err("Failed to initialize CEF".to_string());
     }
 
     run_message_loop();
     tabs::kill_agent_server();
     shutdown();
+    crash::end_session();
 
     if !is_private && clear_on_exit {
         let _ = std::fs::remove_file(config::history_path());

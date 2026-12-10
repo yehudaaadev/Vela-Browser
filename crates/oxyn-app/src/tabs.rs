@@ -1156,6 +1156,14 @@ pub fn handle_renderer_crash(tab_id: TabId, reason: &str, error_code: i32, error
         "[oxyn] Renderer terminated for tab {} ({url}): {reason} (error {error_code}: {error_string}); tab isolated, other tabs unaffected",
         tab_id.0
     );
+    crate::crash::record_event(
+        "renderer_terminated",
+        &url,
+        &format!(
+            "tab_id={}\nactive={}\nreason={reason}\nerror_code={error_code}\nerror_string={error_string}",
+            tab_id.0, is_active
+        ),
+    );
 
     if let Some(browser) = browser
         && let Some(host) = browser.host()

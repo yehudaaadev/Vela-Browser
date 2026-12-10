@@ -84,6 +84,7 @@ const ID_MENU_DOWNLOADS: u16 = 1104;
 const ID_MENU_ABOUT: u16 = 1105;
 const ID_MENU_BOOKMARK_PAGE: u16 = 1106;
 const ID_MENU_PRIVATE: u16 = 1107;
+const ID_MENU_CRASH_DIR: u16 = 1108;
 
 const ID_FIND_EDIT: u16 = 1201;
 const ID_FIND_PREV: u16 = 1202;
@@ -1198,6 +1199,7 @@ unsafe extern "system" fn main_wnd_proc(
                         let _ = tabs::toggle_bookmark_active();
                     }
                     ID_MENU_PRIVATE => tabs::spawn_private_window(),
+                    ID_MENU_CRASH_DIR => crate::crash::open_crash_folder(),
                     ID_FIND_NEXT => {
                         let q = read_window_text(FIND_BAR_HWND.with(|c| c.get()));
                         tabs::find_in_active_tab(&q, true, false, true);
@@ -1764,6 +1766,7 @@ fn show_main_menu(parent: HWND) {
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
         add_item(ID_BTN_SETTINGS, "Settings");
         add_item(ID_MENU_ABOUT, "About Oxyn");
+        add_item(ID_MENU_CRASH_DIR, "Open Crash Folder (local reports only)");
 
         let mut pt = POINT { x: 0, y: 0 };
         if !menu_btn.is_null() {
