@@ -1,0 +1,182 @@
+use std::{
+    fs,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    pub added_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BookmarksStore {
+    next_id: u64,
+    pub items: Vec<Bookmark>,
+}
+
+impl BookmarksStore {
+    pub fn load(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self {
+                next_id: 1,
+                items: Vec::new(),
+            };
+        };
+        let mut store: Self = serde_json::from_str(&raw).unwrap_or_default();
+        if store.next_id == 0 {
+            store.next_id = store.items.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        }
+        store
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("serialize bookmarks failed: {e}"))?;
+        fs::write(path, json).map_err(|e| format!("write bookmarks failed: {e}"))
+    }
+
+    pub fn add(&mut self, url: &str, title: &str) -> Option<Bookmark> {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty() {
+            return None;
+        }
+        if let Some(existing) = self.items.iter().find(|b| b.url == trimmed_url) {
+            return Some(existing.clone());
+        }
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let clean_title = if title.trim().is_empty() {
+            trimmed_url.to_string()
+        } else {
+            title.trim().to_string()
+        };
+        let item = Bookmark {
+            id,
+            url: trimmed_url.to_string(),
+            title: clean_title,
+            added_at_unix: now_unix(),
+        };
+        self.items.push(item.clone());
+        Some(item)
+    }
+
+    pub fn remove_by_url(&mut self, url: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|b| b.url != url);
+        self.items.len() != before
+    }
+
+    pub fn remove_by_id(&mut self, id: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|b| b.id != id);
+        self.items.len() != before
+    }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        self.items.iter().any(|b| b.url == url)
+    }
+
+    /// Parses standard Netscape Bookmark HTML (`<A HREF="...">Title</A>`) and adds new entries.
+    pub fn import_netscape_html(&mut self, html: &str) -> usize {
+        let mut added = 0;
+        let lower = html.to_ascii_lowercase();
+        let mut cursor = 0;
+        while let Some(rel_start) = lower[cursor..].find("<a ") {
+            let tag_start = cursor + rel_start;
+            let Some(rel_end) = lower[tag_start..].find('>') else {
+                break;
+            };
+            let tag_end = tag_start + rel_end;
+            let attrs = &html[tag_start..tag_end];
+            let attrs_lower = &lower[tag_start..tag_end];
+
+            let href = extract_attr(attrs, attrs_lower, "href");
+            let Some(rel_close) = lower[tag_end + 1..].find("</a>") else {
+                cursor = tag_end + 1;
+                continue;
+            };
+            let title_raw = &html[tag_end + 1..tag_end + 1 + rel_close];
+            let title = decode_basic_entities(title_raw.trim());
+
+            if let Some(url) = href
+                && (url.starts_with("http://") || url.starts_with("https://"))
+                && !self.is_bookmarked(&url)
+                && self.add(&url, &title).is_some()
+            {
+                added += 1;
+            }
+            cursor = tag_end + 1 + rel_close + 4;
+        }
+        added
+    }
+}
+
+fn extract_attr(orig: &str, lower: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=");
+    let pos = lower.find(&needle)?;
+    let rest = orig[pos + needle.len()..].trim_start();
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let end = stripped.find('"')?;
+        Some(decode_basic_entities(&stripped[..end]))
+    } else if let Some(stripped) = rest.strip_prefix('\'') {
+        let end = stripped.find('\'')?;
+        Some(decode_basic_entities(&stripped[..end]))
+    } else {
+        None
+    }
+}
+
+fn decode_basic_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_remove_and_import_html() {
+        let mut store = BookmarksStore::default();
+        assert!(store.add("https://example.com", "Example").is_some());
+        assert!(store.is_bookmarked("https://example.com"));
+        // Duplicate URL does not add twice.
+        assert_eq!(store.items.len(), 1);
+
+        let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <DL><p>
+            <DT><A HREF="https://rust-lang.org" ADD_DATE="1700000000">Rust &amp; Cargo</A>
+            <DT><A HREF="javascript:alert(1)">Bad</A>
+            <DT><A HREF="https://example.com">Duplicate</A>
+        </DL><p>"#;
+        let imported = store.import_netscape_html(html);
+        assert_eq!(imported, 1);
+        assert_eq!(store.items.len(), 2);
+        assert_eq!(store.items[1].title, "Rust & Cargo");
+
+        assert!(store.remove_by_url("https://example.com"));
+        assert!(!store.is_bookmarked("https://example.com"));
+    }
+}
