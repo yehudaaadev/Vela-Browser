@@ -39,6 +39,19 @@ impl Default for DomainPolicy {
     }
 }
 
+/// Returns true if a URL is forbidden for agent interaction.
+///
+/// Agents are restricted to normal http/https web pages. They must NEVER navigate to,
+/// inspect, click, or type into internal `oxyn://` pages, `javascript:`/`data:` pseudo-URLs,
+/// or local `file://` resources.
+pub fn is_forbidden_agent_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    !lower.starts_with("http://") && !lower.starts_with("https://")
+}
+
 impl DomainPolicy {
     pub fn new<I1, I2, S1, S2>(allowed: I1, denied: I2) -> Self
     where
@@ -168,6 +181,12 @@ impl DomainPolicy {
     /// - On an untrusted domain, any click requires confirmation.
     /// - On a user-trusted domain, only simple navigation links (`<a>` with `href`, not inside a form, not sensitive) proceed without prompt.
     pub fn evaluate_click(&self, meta: &ElementMetadata) -> PermissionDecision {
+        if is_forbidden_agent_url(&meta.page_url) {
+            return PermissionDecision::Deny(format!(
+                "Target page '{}' is not an http/https page; agents may not interact with internal pages",
+                meta.page_url
+            ));
+        }
         let domain = extract_domain_from_url(&meta.page_url);
         if self.is_domain_denied(&domain) {
             return PermissionDecision::Deny(format!(
@@ -261,6 +280,12 @@ impl DomainPolicy {
     /// - Any text input on a domain not yet trusted ALWAYS requires confirmation.
     /// - Only non-sensitive fields (e.g. search) on user-trusted domains proceed without prompt.
     pub fn evaluate_type(&self, meta: &ElementMetadata) -> PermissionDecision {
+        if is_forbidden_agent_url(&meta.page_url) {
+            return PermissionDecision::Deny(format!(
+                "Target page '{}' is not an http/https page; agents may not interact with internal pages",
+                meta.page_url
+            ));
+        }
         let domain = extract_domain_from_url(&meta.page_url);
         if self.is_domain_denied(&domain) {
             return PermissionDecision::Deny(format!(
@@ -553,6 +578,49 @@ mod tests {
         ));
         assert!(matches!(
             policy.evaluate_navigation("javascript:alert(1)"),
+            PermissionDecision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn is_forbidden_agent_url_blocks_internal_and_pseudo_schemes() {
+        for ok in [
+            "https://a.example/x",
+            "http://a.example",
+            " HTTPS://A.example ",
+        ] {
+            assert!(!is_forbidden_agent_url(ok), "should allow {ok}");
+        }
+        for bad in [
+            "oxyn://bookmarks",
+            "oxyn://settings",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///C:/Windows",
+        ] {
+            assert!(is_forbidden_agent_url(bad), "should forbid {bad}");
+        }
+        assert!(!is_forbidden_agent_url(""));
+    }
+
+    #[test]
+    fn click_and_type_refuse_to_act_on_internal_pages() {
+        let policy = DomainPolicy::new(["trusted.example"], Vec::<String>::new());
+        let internal = elem(
+            "button",
+            "button",
+            "Clear",
+            "",
+            "oxyn://settings",
+            true,
+            false,
+        );
+        assert!(matches!(
+            policy.evaluate_click(&internal),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.evaluate_type(&internal),
             PermissionDecision::Deny(_)
         ));
     }

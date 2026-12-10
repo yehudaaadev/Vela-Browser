@@ -18,6 +18,7 @@ pub use policy::{
     BLOCKED_AGENT_DOWNLOAD_EXTENSIONS, DEFAULT_ALLOW_ONCE_TTL_SECS, DomainPolicy,
     PermissionDecision, classify_sensitive_click, classify_sensitive_input,
     extract_domain_from_url, format_download_size, is_blocked_agent_download,
+    is_forbidden_agent_url,
 };
 pub use security::{
     RateLimiter, SessionToken, delete_token_file, validate_host_header, validate_origin_header,

@@ -660,6 +660,14 @@ pub fn list_agent_tabs() -> Vec<AgentTabInfo> {
 }
 
 pub fn open_agent_tab(url: &str) -> Result<AgentTabInfo, String> {
+    if oxyn_agent::is_forbidden_agent_url(url) {
+        return Err(format!(
+            "Refusing to open '{url}': the agent may only open http/https pages"
+        ));
+    }
+    if is_private_window() {
+        return Err("The AI agent is not available in private windows".to_string());
+    }
     let id = open_tab_internal(Some(url), true);
     with_state(|s| {
         let tab = s
@@ -690,6 +698,11 @@ pub fn switch_agent_tab(tab_id: TabId) -> Result<(), String> {
 }
 
 pub fn navigate_agent_tab(tab_id: TabId, url: &str) -> Result<AgentTabInfo, String> {
+    if oxyn_agent::is_forbidden_agent_url(url) {
+        return Err(format!(
+            "Refusing to navigate to '{url}': the agent may only use http/https URLs"
+        ));
+    }
     ensure_agent_controlled(tab_id)?;
     let browser = with_state_mut(|s| {
         if let Some(tab) = s.manager.get_mut(tab_id) {
@@ -805,9 +818,13 @@ pub fn record_agent_audit(
 
 fn ensure_agent_controlled(tab_id: TabId) -> Result<(), String> {
     with_state(|s| {
-        if s.manager.get(tab_id).is_none() {
-            return Err(format!("Tab {} does not exist", tab_id.0));
+        if s.config.private_window {
+            return Err("The AI agent is not available in private windows".to_string());
         }
+        let tab = s
+            .manager
+            .get(tab_id)
+            .ok_or_else(|| format!("Tab {} does not exist", tab_id.0))?;
         let allowed = s
             .runtime
             .get(&tab_id)
@@ -815,6 +832,12 @@ fn ensure_agent_controlled(tab_id: TabId) -> Result<(), String> {
         if !allowed {
             return Err(format!(
                 "Tab {} is not agent-controlled or shared by the user",
+                tab_id.0
+            ));
+        }
+        if oxyn_agent::is_forbidden_agent_url(&tab.url) {
+            return Err(format!(
+                "Tab {} is on an internal/non-http(s) URL; the agent cannot operate on it",
                 tab_id.0
             ));
         }
