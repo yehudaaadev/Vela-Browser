@@ -188,6 +188,8 @@ wrap_download_handler! {
         ) -> ::std::os::raw::c_int {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
             if !tabs::is_tab_agent_controlled(self.tab_id) {
+                // User-initiated download: let CEF handle it silently (default downloads folder).
+                // We still record the download with a sanitized display name.
                 if let Some(item) = download_item {
                     let id = item.id();
                     let name = suggested_name
@@ -198,7 +200,7 @@ wrap_download_handler! {
                     tabs::upsert_download(
                         id,
                         &url,
-                        &name,
+                        &crate::tabs::sanitize_display_name(&name),
                         "",
                         item.received_bytes(),
                         item.total_bytes(),
@@ -227,7 +229,7 @@ wrap_download_handler! {
             let file_name = if raw_suggested.trim().is_empty() {
                 "download".to_string()
             } else {
-                raw_suggested
+                crate::tabs::sanitize_display_name(&raw_suggested)
             };
             let url = {
                 let u = CefString::from(&item.url()).to_string();

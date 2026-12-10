@@ -425,6 +425,16 @@ fn download_to_file(url: &str, dest: &Path) -> Result<u64, String> {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Downloaded empty filter list from {url}"));
     }
+    // Official lists are a few MB. A hostile DNS/TLS path should not be able to fill
+    // the disk with a multi-gigabyte "filter list".
+    const MAX_FILTER_BYTES: u64 = 64 * 1024 * 1024;
+    if meta.len() > MAX_FILTER_BYTES {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Refusing oversized filter list from {url}: {} bytes (limit {MAX_FILTER_BYTES})",
+            meta.len()
+        ));
+    }
 
     if dest.exists() {
         let _ = fs::remove_file(dest);

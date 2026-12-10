@@ -209,8 +209,15 @@ pub fn open_startup_tabs() {
                 SessionRestoreMode::Off => false,
             };
             if should_restore {
+                let mut opened = 0;
                 for st in &session.tabs {
+                    // A tampered session file must not launch file://, data: or
+                    // javascript: URLs at startup.
+                    if !is_restorable_url(&st.url) {
+                        continue;
+                    }
                     let tid = open_tab_internal(Some(&st.url), false);
+                    opened += 1;
                     if st.pinned {
                         with_state_mut(|s| {
                             if let Some(t) = s.manager.get_mut(tid) {
@@ -219,7 +226,7 @@ pub fn open_startup_tabs() {
                         });
                     }
                 }
-                restored = true;
+                restored = opened > 0;
             }
         }
     }
@@ -1622,6 +1629,28 @@ pub fn open_download_folder(id: u32) {
     }
 }
 
+/// Sanitizes a filename for display and storage.
+/// Strips path separators, control chars, and ".." sequences so a hostile
+/// Content-Disposition header cannot inject paths into the download list.
+pub fn sanitize_display_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_control() || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|' {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    // Collapse ".." sequences (any number of dots followed by a separator or end)
+    while out.contains("..") {
+        out = out.replace("..", ".");
+    }
+    if out.len() > 255 {
+        out.truncate(255);
+    }
+    out
+}
+
 fn shell_open_path(target: &str) {
     let verb: Vec<u16> = "open\0".encode_utf16().collect();
     let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1769,6 +1798,17 @@ pub fn permissions_snapshot() -> PermissionStore {
     with_state(|s| s.permissions.clone())
 }
 
+pub fn is_restorable_url(url: &str) -> bool {
+    let u = url.trim();
+    if u.is_empty() {
+        return false;
+    }
+    // Only http(s) URLs from a saved session may be reopened at startup.
+    // This rejects file://, data:, javascript:, and any oxyn:// internal pages
+    // that could trigger state changes.
+    u.starts_with("http://") || u.starts_with("https://")
+}
+
 pub fn is_private_window() -> bool {
     with_state(|s| s.config.private_window)
 }
@@ -1837,5 +1877,34 @@ mod tests {
         assert!(!url.contains('\''));
         assert!(!url.contains('\n'));
         assert!(!is_crash_page_url("https://example.com/oxyn://crash"));
+    }
+
+    #[test]
+    fn sanitize_display_name_strips_paths_and_controls() {
+        // Path separators and drive-colons must not reach the UI or the disk record.
+        assert_eq!(sanitize_display_name("a/b/c.txt"), "a_b_c.txt");
+        assert_eq!(sanitize_display_name("a\\b\\c.txt"), "a_b_c.txt");
+        assert_eq!(sanitize_display_name("C:evil.txt"), "C_evil.txt");
+        assert_eq!(sanitize_display_name("evil.exe"), "evil.exe");
+        // Control characters are replaced with underscores.
+        assert_eq!(sanitize_display_name("a\u{0}b\n"), "a_b_");
+        // Traversal dot sequences collapse, so no ".." survives.
+        let trav = sanitize_display_name("..\\..\\..\\x");
+        assert!(!trav.contains(".."), "{trav}");
+        // Over-long names are truncated.
+        let long = "a".repeat(400);
+        assert_eq!(sanitize_display_name(&long).len(), 255);
+    }
+
+    #[test]
+    fn is_restorable_url_only_allows_http_and_https() {
+        assert!(is_restorable_url("https://a.example/x"));
+        assert!(is_restorable_url("http://a.example"));
+        assert!(is_restorable_url("  https://a.example  "));
+        assert!(!is_restorable_url("file:///C:/Windows"));
+        assert!(!is_restorable_url("javascript:alert(1)"));
+        assert!(!is_restorable_url("data:text/html,hi"));
+        assert!(!is_restorable_url("oxyn://settings"));
+        assert!(!is_restorable_url(""));
     }
 }
