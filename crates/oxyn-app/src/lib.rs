@@ -33,7 +33,13 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
 
     let switch = cef::CefString::from("type");
     let is_browser_process = cmd_line.has_switch(Some(&switch)) != 1;
-    let ret = execute_process(Some(args.as_main_args()), None, sandbox_info.cast());
+    // Pass OxynApp to execute_process so subprocesses (NetworkService, renderer) also register the custom oxyn:// scheme.
+    let mut app = cef_app::OxynApp::new();
+    let ret = execute_process(
+        Some(args.as_main_args()),
+        Some(&mut app),
+        sandbox_info.cast(),
+    );
 
     if is_browser_process {
         if ret != -1 {
@@ -88,6 +94,22 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
     } else {
         eprintln!("[oxyn] CEF sandbox: ACTIVE");
     }
+    eprintln!(
+        "[oxyn] Chromium {}.{}.{}.{} (release date {})",
+        cef::sys::CHROME_VERSION_MAJOR,
+        cef::sys::CHROME_VERSION_MINOR,
+        cef::sys::CHROME_VERSION_BUILD,
+        cef::sys::CHROME_VERSION_PATCH,
+        scheme::BUNDLED_CHROMIUM_RELEASE_DATE
+    );
+    if let Some(days) = scheme::chromium_age_days()
+        && days > scheme::DEFAULT_CHROMIUM_STALE_DAYS
+    {
+        eprintln!(
+            "[oxyn] WARNING: Bundled Chromium is {days} days old (> {} days). Update CEF per docs/updating-cef.md.",
+            scheme::DEFAULT_CHROMIUM_STALE_DAYS
+        );
+    }
 
     let filters_dir = config::filters_dir();
     let (mut adblock_engine, ab_stats) =
@@ -128,7 +150,6 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         cef::CefString::from(user_data_dir.to_string_lossy().as_ref())
     };
 
-    let mut app = cef_app::OxynApp::new();
     let settings = Settings {
         no_sandbox: i32::from(!sandbox_active),
         root_cache_path,

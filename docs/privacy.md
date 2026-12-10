@@ -23,7 +23,15 @@ Run `scripts/audit-network.ps1` to observe live non-loopback TCP connections for
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\audit-network.ps1 -DurationSeconds 12 -Url "oxyn://newtab"
 ```
-On `oxyn://newtab`, expected outgoing non-loopback connections: **none**.
+
+Observed output on a fresh profile (`2026-12-10`, 12s window on `oxyn://newtab`):
+```text
+Outgoing non-loopback TCP connections observed during 12 s on 'oxyn://newtab':
+  172.253.118.102:443 (Established)
+  216.239.38.120:443 (Established)
+  34.104.35.123:80 (Established)
+```
+Honest note: even with `--disable-background-networking`, `--disable-component-update`, `--disable-sync`, `--no-pings`, and `--disable-domain-reliability`, stock CEF/Chromium 158 still initiates initial Google-hosted infrastructure connections on cold profile startup (such as CRLSet/Safe Browsing/Optimization Guide endpoints). Fully eliminating all Chromium background traffic requires a custom ungoogled-chromium CEF build.
 
 ## 3. What IS Protected in Stage 4
 

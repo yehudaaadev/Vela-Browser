@@ -1,12 +1,15 @@
 # Oxyn Browser
 
-Oxyn is a fast, ad-free, agent-ready desktop web browser written in Rust on top of
+> **Status: experimental / pre-release** (`0.2.0`). Oxyn is under active development on Windows (`x86_64`).
+
+Oxyn is a fast, ad-free, privacy-focused, agent-ready desktop web browser written in Rust on top of
 the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-apps/cef-rs).
 
-Stage 3 adds a localhost-only Model Context Protocol (MCP) server (`oxyn-agent`)
-with token auth, DNS-rebinding/CORS protection, native Win32 confirmation dialogs,
-prompt-injection framing, a kill switch, and an append-only local audit log on top
-of the Stage 1–2 Windows (`x86_64`) desktop browser.
+## Screenshots
+
+*(Screenshots placeholder: add captures of Light/Dark owner-drawn chrome, `oxyn://newtab`, `oxyn://bookmarks`, and `[AI]` tab confirmation dialogs before tagged beta.)*
+
+Stage 4 adds daily-driver browsing features (bookmarks + HTML import, local history, downloads manager, Find in page, session restore, keyboard shortcuts, site permissions, context menu), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), an owner-drawn Light/Dark Win32 UI + `oxyn://` internal pages, `oxyn-mcp-stdio`, `tabs.wait_for_load`, and Windows release packaging. See [docs/privacy.md](docs/privacy.md), [docs/agent-api.md](docs/agent-api.md), and [docs/updating-cef.md](docs/updating-cef.md).
 
 ## Current Features (Stages 1–3)
 
@@ -146,9 +149,15 @@ agent_denied_domains = []
   - `--show-audit-log`: print recent local agent audit log entries and exit
   - `--enable-direct-composition`: opt back into Windows DirectComposition (disabled by default to avoid GPU process breakpoint crashes on problematic display stacks)
 - **Keyboard shortcuts**:
-  - `Ctrl+T`: Open new tab
-  - `Ctrl+W`: Close active tab
+  - `Ctrl+T` / `Ctrl+W`: New tab / Close tab
+  - `Ctrl+Shift+T`: Reopen last closed tab
+  - `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+1..9`: Switch tabs
   - `Ctrl+L`: Focus and select the address bar
+  - `Ctrl+D`: Bookmark active page (`oxyn://bookmarks`)
+  - `Ctrl+F` / `Esc`: Find in page
+  - `Ctrl+` `+`/`-`/`0`: Zoom in / out / reset
+  - `F11`: Toggle fullscreen
+  - `Ctrl+Shift+N`: Open isolated Private Window (no history, in-memory only, agent disabled)
   - `F5`: Reload active tab
   - `Ctrl+Shift+A`: Toggle ad/tracker blocking allowlist for the current site
   - `Ctrl+Shift+P`: Toggle pin on the active tab (pinned tabs never sleep)
@@ -159,7 +168,7 @@ agent_denied_domains = []
 
 1. Build and run the sandboxed bundle (`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bundle-release.ps1`, then launch `target\release\bundle\oxyn-app.exe`), and click **AI:OFF** in the toolbar (it changes to **Kill AI**) or launch with `--enable-agent`.
 2. Read the per-session bearer token from `%LOCALAPPDATA%\Oxyn\agent-session.token` (NTFS-restricted to the current user, regenerated every session, deleted on shutdown/kill switch), or click **Tok** to copy it to the clipboard (auto-clears after 30 seconds if unchanged).
-3. Connect any Streamable HTTP MCP client to `http://127.0.0.1:43117/mcp` with header `Authorization: Bearer <token>` (stdio MCP transport is noted as a future item):
+3. Connect any Streamable HTTP MCP client to `http://127.0.0.1:43117/mcp` with header `Authorization: Bearer <token>`, or use `oxyn-mcp-stdio.exe` for desktop MCP clients that only support `stdio` transport (reads `%LOCALAPPDATA%\Oxyn\agent-session.token` and enforces the exact same auth and confirmation rules):
    ```powershell
    $token = (Get-Content "$env:LOCALAPPDATA\Oxyn\agent-session.token" -Raw).Trim()
    $h = @{ Authorization = "Bearer $token"; Accept = "application/json, text/event-stream" }

@@ -1,5 +1,12 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Supported |
+| --- | --- |
+| `0.2.x` (Stage 4, current `master`) | Yes (experimental / pre-release) |
+| `< 0.2.0` | No |
+
 ## Reporting a Vulnerability
 
 Please do not open public GitHub issues for suspected security vulnerabilities.

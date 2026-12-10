@@ -6,6 +6,34 @@ use oxyn_core::{downloads::DownloadStatus, history::HistoryRange, permissions::P
 use crate::tabs;
 
 const OXYN_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'";
+pub const BUNDLED_CHROMIUM_RELEASE_DATE: &str = "2026-12-01";
+pub const DEFAULT_CHROMIUM_STALE_DAYS: u64 = 90;
+
+pub fn chromium_age_days() -> Option<u64> {
+    let parts: Vec<i64> = BUNDLED_CHROMIUM_RELEASE_DATE
+        .split('-')
+        .filter_map(|p| p.parse::<i64>().ok())
+        .collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let rel_days = days_from_civil(parts[0], parts[1], parts[2]);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let now_days = now_secs / 86_400;
+    Some((now_days - rel_days).max(0) as u64)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
 
 pub fn register_oxyn_scheme(registrar: Option<&mut SchemeRegistrar>) {
     let Some(reg) = registrar else {
@@ -530,12 +558,22 @@ fn render_about_html(is_dark: bool, sandbox_active: bool) -> String {
         cef::sys::CHROME_VERSION_PATCH
     );
     let sbx = if sandbox_active { "ACTIVE" } else { "OFF" };
+    let age_note = match chromium_age_days() {
+        Some(days) if days > DEFAULT_CHROMIUM_STALE_DAYS => format!(
+            "<p style=\"color:#f85149\"><strong>Security Warning:</strong> Bundled Chromium is {days} days old (&gt; {DEFAULT_CHROMIUM_STALE_DAYS} days). Update CEF per <code>docs/updating-cef.md</code>.</p>"
+        ),
+        Some(days) => format!(
+            "<p>Bundled Chromium release date: <code>{BUNDLED_CHROMIUM_RELEASE_DATE}</code> ({days} days old)</p>"
+        ),
+        None => String::new(),
+    };
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>About Oxyn</title><style>{}</style></head>\
          <body><div class=\"card\"><h1>About Oxyn</h1>\
          <p>Oxyn version: <code>{}</code> (experimental / pre-release)</p>\
          <p>CEF version: <code>{}</code></p>\
          <p>Chromium version: <code>{}</code></p>\
+         {age_note}\
          <p>Windows CEF Sandbox: <code>{}</code></p>\
          <p>License: MPL-2.0</p>\
          </div></body></html>",
@@ -545,6 +583,17 @@ fn render_about_html(is_dark: bool, sandbox_active: bool) -> String {
         chrome_ver,
         sbx
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_epoch_is_zero() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert!(chromium_age_days().is_some());
+    }
 }
 
 fn render_placeholder_html(is_dark: bool, title: &str, message: &str) -> String {

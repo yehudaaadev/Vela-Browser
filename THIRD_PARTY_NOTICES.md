@@ -3,7 +3,13 @@
 Oxyn is licensed under the Mozilla Public License, version 2.0 (MPL-2.0). See
 [LICENSE](LICENSE) for the full license text.
 
-Oxyn builds on the following third-party open-source components:
+Oxyn builds on the following third-party open-source components (audited via `cargo deny check` against `deny.toml`):
+
+## Chromium
+
+- Source: <https://www.chromium.org/>
+- License: BSD-3-Clause
+- Usage: Underlying browser engine distributed via CEF (`158.0.8127.108`).
 
 ## Chromium Embedded Framework (CEF)
 

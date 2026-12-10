@@ -218,7 +218,7 @@ function Start-OxynInstance([string]$ExePath, [string]$TempRoot, [int]$Port, [bo
         if (Test-Path $env:OXYN_AGENT_TOKEN_PATH) {
             $tok = (Get-Content $env:OXYN_AGENT_TOKEN_PATH -Raw -ErrorAction SilentlyContinue)
             if ($tok -and $tok.Trim().Length -ge 32) {
-                return @{ Proc = $proc; Token = $tok.Trim(); StderrPath = $stderrPath }
+                return @{ Proc = $proc; Token = $tok.Trim(); TokenPath = $env:OXYN_AGENT_TOKEN_PATH; StderrPath = $stderrPath }
             }
         }
         Start-Sleep -Milliseconds 200
@@ -312,7 +312,10 @@ try {
     $snapObj = $snapResp.Content | ConvertFrom-Json
     $snapText = $snapObj.result.content[0].text
     $piOk = $snapText.Contains("UNTRUSTED_PAGE_CONTENT") -and (-not $snapText.Contains("URL: https://evil.example"))
-    Record-Check "Prompt-injection UNTRUSTED framing" $piOk "framed=$($snapText.Contains('UNTRUSTED_PAGE_CONTENT'))"
+    Record-Check "Prompt-injection UNTRUSTED framing" $piOk "framed=$($snapText.Contains('UNTRUSTED_PAGE_CONTENT')) len=$($snapText.Length)"
+    if (-not $snapText.Contains("Search")) {
+        Write-Host "DEBUG snapshot head: $($snapText.Substring(0, [Math]::Min(400, $snapText.Length)))"
+    }
 
     $searchMatch = [regex]::Match($snapText, '\[(e\d+)\]\s+(?:textbox|searchbox)[^\r\n]*Search')
     $pwMatch = [regex]::Match($snapText, '\[(e\d+)\]\s+textbox[^\r\n]*Password')
@@ -358,7 +361,8 @@ try {
         jsonrpc = "2.0"; id = 9; method = "tools/call"
         params = @{ name = "page.scroll"; arguments = @{ tab_id = $tabId; dx = 0; dy = 300 } }
     }
-    Record-Check "page.scroll" ($scrollResp.Content.Contains("Scrolled")) "dy=300"
+    $scrollOk = $scrollResp.Content.Contains("Scrolled")
+    Record-Check "page.scroll" $scrollOk $(if ($scrollOk) { "dy=300" } else { "resp=$($scrollResp.Content.Substring(0, [Math]::Min(160, $scrollResp.Content.Length)))" })
 
     # page.screenshot WITHOUT flag (must be disabled)
     $shotOff = Invoke-Mcp -Port $AgentPort -Token $token -SessionId $sid -Body @{
@@ -410,7 +414,33 @@ try {
         jsonrpc = "2.0"; id = 3; method = "tools/call"
         params = @{ name = "page.screenshot"; arguments = @{ tab_id = $tabId2 } }
     }
-    Record-Check "page.screenshot with flag (enabled)" ($shotOn.Content.Contains("iVBORw0KGgo")) "base64 PNG returned"
+    $shotOk = $shotOn.Content.Contains("iVBORw0KGgo")
+    Record-Check "page.screenshot with flag (enabled)" $shotOk $(if ($shotOk) { "base64 PNG returned" } else { "resp=$($shotOn.Content.Substring(0, [Math]::Min(160, $shotOn.Content.Length)))" })
+
+    $waitRes = Invoke-Mcp -Port ($AgentPort + 10) -Token $tok2 -SessionId $sid2 -Body @{
+        jsonrpc = "2.0"; id = 4; method = "tools/call"
+        params = @{ name = "tabs.wait_for_load"; arguments = @{ tab_id = $tabId2; timeout_ms = 5000 } }
+    }
+    Record-Check "tabs.wait_for_load" ($waitRes.Content.Contains("tab_id")) "event-driven load wait ok"
+
+    $stdioExe = Join-Path $repoRoot "target\$profileDir\oxyn-mcp-stdio.exe"
+    if (Test-Path $stdioExe) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $stdioExe
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.EnvironmentVariables["OXYN_AGENT_PORT"] = ($AgentPort + 10).ToString()
+        $psi.EnvironmentVariables["OXYN_AGENT_TOKEN_PATH"] = $inst2.TokenPath
+        $sp = [System.Diagnostics.Process]::Start($psi)
+        $sp.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"stdio-test","version":"1.0"}}}')
+        $sp.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+        $sp.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
+        $sp.StandardInput.Close()
+        $stdioOut = $sp.StandardOutput.ReadToEnd()
+        $sp.WaitForExit(5000) | Out-Null
+        Record-Check "oxyn-mcp-stdio bridge" ($stdioOut.Contains("tabs.wait_for_load")) "stdio initialize + tools/list ok"
+    }
 }
 finally {
     if ($inst1 -and $inst1.Proc) { Stop-Process -Id $inst1.Proc.Id -Force -ErrorAction SilentlyContinue }

@@ -1,0 +1,64 @@
+name: Release (Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e9e141698705e1274624829b3855d27d9b0047a4 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@6a37f57f11359b329b0363f957a296bc06d80e06 # v1.13.0
+
+      - name: Install CMake and Ninja
+        run: choco install cmake ninja -y --no-progress
+
+      - name: Install and export CEF binaries
+        shell: pwsh
+        run: |
+          $cefDir = "$env:USERPROFILE\.local\share\cef"
+          cargo install export-cef-dir --version 158.1.0+158.0.7 --locked
+          export-cef-dir --force $cefDir
+          "CEF_PATH=$cefDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$cefDir" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Build sandboxed release bundle and stdio bridge
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bundle-release.ps1
+          cargo build --release -p oxyn-mcp-stdio
+          Copy-Item target\release\oxyn-mcp-stdio.exe target\release\bundle\oxyn-mcp-stdio.exe -Force
+
+      - name: Package portable zip and Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $dist = "target\dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $zipPath = "$dist\Oxyn-$ver-win64-portable.zip"
+          Compress-Archive -Path "target\release\bundle\*" -DestinationPath $zipPath -Force
+          iscc "/DOxynVersion=$ver" "installer\oxyn.iss"
+          Get-FileHash "$dist\*" -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
+          } | Out-File -FilePath "$dist\SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@c95a048da8aa48d7b52f28f9c29d8fb1781b77d6 # v2.2.1
+        with:
+          files: |
+            target/dist/*.exe
+            target/dist/*.zip
+            target/dist/SHA256SUMS.txt

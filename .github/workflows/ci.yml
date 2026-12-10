@@ -1,0 +1,50 @@
+name: CI (Windows)
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e9e141698705e1274624829b3855d27d9b0047a4 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@6a37f57f11359b329b0363f957a296bc06d80e06 # v1.13.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+
+      - name: Install CMake and Ninja
+        run: choco install cmake ninja -y --no-progress
+
+      - name: Install and export CEF binaries
+        shell: pwsh
+        run: |
+          $cefDir = "$env:USERPROFILE\.local\share\cef"
+          if (-not (Test-Path "$cefDir\libcef.dll")) {
+            cargo install export-cef-dir --version 158.1.0+158.0.7 --locked
+            export-cef-dir --force $cefDir
+          }
+          "CEF_PATH=$cefDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$cefDir" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: License and advisory check (cargo-deny)
+        shell: pwsh
+        run: |
+          cargo install cargo-deny --locked
+          cargo deny check

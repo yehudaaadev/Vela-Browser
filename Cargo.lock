@@ -1191,7 +1191,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oxyn-adblock"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adblock",
  "url",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "oxyn-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
@@ -1214,19 +1214,38 @@ dependencies = [
 
 [[package]]
 name = "oxyn-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cef",
  "oxyn-adblock",
  "oxyn-agent",
+ "oxyn-core",
  "oxyn-tabs",
  "serde_json",
+ "url",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
+name = "oxyn-core"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "oxyn-mcp-stdio"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "oxyn-tabs"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "pastey"
@@ -2051,13 +2070,14 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.4"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f8b686cadd1473f4bd0117a5d28d36b1ade384ea9b5069a1c40aefed7fda60"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
  "percent-encoding",
+ "serde",
 ]
 
 [[package]]
