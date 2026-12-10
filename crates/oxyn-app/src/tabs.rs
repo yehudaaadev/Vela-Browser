@@ -1,12 +1,20 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use cef::{Browser, ImplBrowser, ImplBrowserHost, ImplFrame, Registration};
 use oxyn_agent::{AgentServerConfig, AgentServerHandle, AgentTabInfo, AuditLogger, ElementRef};
+use oxyn_core::{
+    bookmarks::{Bookmark, BookmarksStore},
+    downloads::{DownloadRecord, DownloadStatus},
+    history::{HistoryEntry, HistoryRange, HistoryStore},
+    permissions::{PermissionDecision, PermissionKind, PermissionStore},
+    session::{SessionRestoreMode, SessionState, SessionTab},
+};
 pub use oxyn_tabs::{TabId, TabSleepState};
 use oxyn_tabs::TabManager;
 use windows_sys::Win32::Foundation::HWND;
@@ -31,6 +39,7 @@ pub struct TabRuntime {
     pub probe_sent_at: Option<Instant>,
     pub agent_controlled: bool,
     pub snapshot_elements: HashMap<String, ElementRef>,
+    pub zoom_level: f64,
 }
 
 #[derive(Default)]
@@ -69,6 +78,12 @@ pub struct BrowserState {
     pub agent_handle: Option<AgentServerHandle>,
     pub sandbox_active: bool,
     pub closing_window: bool,
+    pub bookmarks: BookmarksStore,
+    pub history: HistoryStore,
+    pub permissions: PermissionStore,
+    pub downloads: Vec<DownloadRecord>,
+    pub cancelled_downloads: HashSet<u32>,
+    pub closed_tabs: Vec<String>,
 }
 
 impl Default for BrowserState {
@@ -95,10 +110,19 @@ impl Default for BrowserState {
                 show_audit_log: false,
                 no_sandbox: false,
                 theme: crate::theme::ThemeMode::System,
+                history_enabled: true,
+                developer_mode: false,
+                session_restore: SessionRestoreMode::Ask,
             },
             agent_handle: None,
             sandbox_active: false,
             closing_window: false,
+            bookmarks: BookmarksStore::default(),
+            history: HistoryStore::default(),
+            permissions: PermissionStore::default(),
+            downloads: Vec::new(),
+            cancelled_downloads: HashSet::new(),
+            closed_tabs: Vec::new(),
         }
     }
 }
@@ -116,10 +140,17 @@ pub fn with_state_mut<R>(f: impl FnOnce(&mut BrowserState) -> R) -> R {
 }
 
 pub fn init_config(cfg: AppConfig) {
+    let bookmarks = BookmarksStore::load(&config::bookmarks_path());
+    let mut history = HistoryStore::load(&config::history_path());
+    history.enabled = cfg.history_enabled;
+    let permissions = PermissionStore::load(&config::permissions_path());
     with_state_mut(|s| {
         s.manager
             .set_sleep_timeout(Duration::from_secs(cfg.sleep_timeout_secs));
         s.config = cfg;
+        s.bookmarks = bookmarks;
+        s.history = history;
+        s.permissions = permissions;
     });
 }
 
@@ -132,12 +163,47 @@ pub fn is_sandbox_active() -> bool {
 }
 
 pub fn open_startup_tabs() {
-    let (urls, start_agent) = with_state(|s| (s.config.start_urls.clone(), s.config.agent_enabled));
-    if urls.is_empty() {
-        open_new_tab(None);
-    } else {
-        for url in urls {
-            open_new_tab(Some(&url));
+    let (urls, start_agent, restore_mode) = with_state(|s| {
+        (
+            s.config.start_urls.clone(),
+            s.config.agent_enabled,
+            s.config.session_restore,
+        )
+    });
+    let mut restored = false;
+    if urls.is_empty() && restore_mode != SessionRestoreMode::Off {
+        let session = SessionState::load(&config::session_path());
+        if !session.tabs.is_empty() {
+            let should_restore = match restore_mode {
+                SessionRestoreMode::On => true,
+                SessionRestoreMode::Ask => window::confirm_yes_no(
+                    "Restore Previous Session",
+                    &format!("Reopen {} tab(s) from your last session?", session.tabs.len()),
+                ),
+                SessionRestoreMode::Off => false,
+            };
+            if should_restore {
+                for st in &session.tabs {
+                    let tid = open_tab_internal(Some(&st.url), false);
+                    if st.pinned {
+                        with_state_mut(|s| {
+                            if let Some(t) = s.manager.get_mut(tid) {
+                                t.pinned = true;
+                            }
+                        });
+                    }
+                }
+                restored = true;
+            }
+        }
+    }
+    if !restored {
+        if urls.is_empty() {
+            open_new_tab(None);
+        } else {
+            for url in urls {
+                open_new_tab(Some(&url));
+            }
         }
     }
     if start_agent {
@@ -254,7 +320,26 @@ pub fn switch_to_tab(tab_id: TabId) {
 }
 
 pub fn close_tab(tab_id: TabId) {
-    let browser = with_state(|s| s.runtime.get(&tab_id).and_then(|r| r.browser.clone()));
+    let (browser, closed_url) = with_state(|s| {
+        let is_ai = s.runtime.get(&tab_id).is_some_and(|r| r.agent_controlled);
+        let url = if !is_ai {
+            s.manager
+                .get(tab_id)
+                .map(|t| t.url.clone())
+                .filter(|u| !u.is_empty() && !config::is_start_page_url(u))
+        } else {
+            None
+        };
+        (s.runtime.get(&tab_id).and_then(|r| r.browser.clone()), url)
+    });
+    if let Some(u) = closed_url {
+        with_state_mut(|s| {
+            s.closed_tabs.push(u);
+            if s.closed_tabs.len() > 25 {
+                s.closed_tabs.remove(0);
+            }
+        });
+    }
 
     if let Some(browser) = browser {
         if let Some(host) = browser.host() {
@@ -1020,6 +1105,7 @@ pub fn handle_do_close(tab_id: TabId, browser: Option<&mut Browser>) -> i32 {
 }
 
 pub fn request_close_all() -> bool {
+    save_session();
     let browsers: Vec<Browser> = with_state_mut(|s| {
         s.closing_window = true;
         s.runtime
@@ -1041,4 +1127,359 @@ pub fn request_close_all() -> bool {
         }
     }
     all_ready
+}
+
+pub fn save_session() {
+    let session = with_state(|s| {
+        let mut tabs = Vec::new();
+        let mut active_index = 0;
+        let active_id = s.manager.active_tab();
+        for t in s.manager.tabs() {
+            if s.runtime.get(&t.id).is_some_and(|r| r.agent_controlled) {
+                continue;
+            }
+            if t.url.is_empty() || config::is_start_page_url(&t.url) {
+                continue;
+            }
+            if active_id == Some(t.id) {
+                active_index = tabs.len();
+            }
+            tabs.push(SessionTab {
+                url: t.url.clone(),
+                title: t.title.clone(),
+                pinned: t.pinned,
+            });
+        }
+        SessionState { tabs, active_index }
+    });
+    if session.tabs.is_empty() {
+        SessionState::clear(&config::session_path());
+    } else {
+        let _ = session.save(&config::session_path());
+    }
+}
+
+pub fn toggle_bookmark_active() -> bool {
+    let Some((url, title)) = with_state(|s| {
+        let id = s.manager.active_tab()?;
+        let tab = s.manager.get(id)?;
+        Some((tab.url.clone(), tab.title.clone()))
+    }) else {
+        return false;
+    };
+    if url.is_empty() || config::is_start_page_url(&url) {
+        return false;
+    }
+    let added = with_state_mut(|s| {
+        let now_added = if s.bookmarks.is_bookmarked(&url) {
+            s.bookmarks.remove_by_url(&url);
+            false
+        } else {
+            s.bookmarks.add(&url, &title).is_some()
+        };
+        let _ = s.bookmarks.save(&config::bookmarks_path());
+        now_added
+    });
+    added
+}
+
+pub fn remove_bookmark_by_id(id: u64) -> bool {
+    with_state_mut(|s| {
+        let ok = s.bookmarks.remove_by_id(id);
+        if ok {
+            let _ = s.bookmarks.save(&config::bookmarks_path());
+        }
+        ok
+    })
+}
+
+pub fn import_bookmarks_html(html: &str) -> usize {
+    with_state_mut(|s| {
+        let n = s.bookmarks.import_netscape_html(html);
+        if n > 0 {
+            let _ = s.bookmarks.save(&config::bookmarks_path());
+        }
+        n
+    })
+}
+
+pub fn bookmarks_snapshot() -> Vec<Bookmark> {
+    with_state(|s| s.bookmarks.items.clone())
+}
+
+pub fn record_history(url: &str, title: &str) {
+    with_state_mut(|s| {
+        if !s.history.enabled {
+            return;
+        }
+        s.history.record(url, title);
+        let _ = s.history.save(&config::history_path());
+    });
+}
+
+pub fn clear_history(range: HistoryRange) -> usize {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    with_state_mut(|s| {
+        let n = s.history.clear_range(range, now);
+        let _ = s.history.save(&config::history_path());
+        n
+    })
+}
+
+pub fn history_snapshot(query: &str) -> (bool, Vec<HistoryEntry>) {
+    with_state(|s| {
+        let entries = s
+            .history
+            .search(query)
+            .into_iter()
+            .take(200)
+            .cloned()
+            .collect();
+        (s.history.enabled, entries)
+    })
+}
+
+pub fn set_history_enabled(enabled: bool) {
+    let persisted = with_state_mut(|s| {
+        s.config.history_enabled = enabled;
+        s.history.enabled = enabled;
+        let _ = s.history.save(&config::history_path());
+        s.config.to_persisted()
+    });
+    config::save_persisted_config(&config::config_file_path(), &persisted);
+}
+
+pub fn upsert_download(
+    id: u32,
+    url: &str,
+    file_name: &str,
+    full_path: &str,
+    received_bytes: i64,
+    total_bytes: i64,
+    status: DownloadStatus,
+) {
+    with_state_mut(|s| {
+        if let Some(existing) = s.downloads.iter_mut().find(|d| d.id == id) {
+            if !url.is_empty() {
+                existing.url = url.to_string();
+            }
+            if !file_name.is_empty() {
+                existing.file_name = file_name.to_string();
+            }
+            if !full_path.is_empty() {
+                existing.full_path = full_path.to_string();
+            }
+            existing.received_bytes = received_bytes;
+            existing.total_bytes = total_bytes;
+            existing.status = status;
+        } else {
+            s.downloads.insert(
+                0,
+                DownloadRecord {
+                    id,
+                    url: url.to_string(),
+                    file_name: file_name.to_string(),
+                    full_path: full_path.to_string(),
+                    received_bytes,
+                    total_bytes,
+                    status,
+                },
+            );
+        }
+    });
+}
+
+pub fn cancel_download(id: u32) {
+    with_state_mut(|s| {
+        s.cancelled_downloads.insert(id);
+        if let Some(d) = s.downloads.iter_mut().find(|d| d.id == id) {
+            d.status = DownloadStatus::Cancelled;
+        }
+    });
+}
+
+pub fn is_download_cancelled(id: u32) -> bool {
+    with_state(|s| s.cancelled_downloads.contains(&id))
+}
+
+pub fn downloads_snapshot() -> Vec<DownloadRecord> {
+    with_state(|s| s.downloads.clone())
+}
+
+pub fn open_download_file(id: u32) {
+    let path = with_state(|s| {
+        s.downloads
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.full_path.clone())
+    });
+    if let Some(p) = path
+        && !p.is_empty()
+    {
+        shell_open_path(&p);
+    }
+}
+
+pub fn open_download_folder(id: u32) {
+    let path = with_state(|s| {
+        s.downloads
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.full_path.clone())
+    });
+    if let Some(p) = path
+        && let Some(parent) = Path::new(&p).parent()
+    {
+        shell_open_path(&parent.to_string_lossy());
+    }
+}
+
+fn shell_open_path(target: &str) {
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
+        );
+    }
+}
+
+pub fn reopen_closed_tab() {
+    let url = with_state_mut(|s| s.closed_tabs.pop());
+    if let Some(u) = url {
+        open_new_tab(Some(&u));
+    }
+}
+
+pub fn cycle_tab(forward: bool) {
+    let target = with_state(|s| {
+        let list = s.manager.tabs();
+        if list.len() <= 1 {
+            return None;
+        }
+        let active = s.manager.active_tab()?;
+        let pos = list.iter().position(|t| t.id == active)?;
+        let next = if forward {
+            (pos + 1) % list.len()
+        } else {
+            (pos + list.len() - 1) % list.len()
+        };
+        Some(list[next].id)
+    });
+    if let Some(id) = target {
+        switch_to_tab(id);
+    }
+}
+
+pub fn switch_to_tab_index(one_based: usize) {
+    let target = with_state(|s| {
+        let list = s.manager.tabs();
+        if list.is_empty() || one_based == 0 {
+            return None;
+        }
+        let idx = if one_based >= 9 {
+            list.len() - 1
+        } else {
+            (one_based - 1).min(list.len() - 1)
+        };
+        Some(list[idx].id)
+    });
+    if let Some(id) = target {
+        switch_to_tab(id);
+    }
+}
+
+pub fn adjust_zoom_active(delta: f64) {
+    with_state_mut(|s| {
+        let Some(id) = s.manager.active_tab() else {
+            return;
+        };
+        let Some(rt) = s.runtime.get_mut(&id) else {
+            return;
+        };
+        rt.zoom_level = (rt.zoom_level + delta).clamp(-3.0, 5.0);
+        if let Some(host) = rt.browser.as_ref().and_then(|b| b.host()) {
+            host.set_zoom_level(rt.zoom_level);
+        }
+    });
+}
+
+pub fn reset_zoom_active() {
+    with_state_mut(|s| {
+        let Some(id) = s.manager.active_tab() else {
+            return;
+        };
+        let Some(rt) = s.runtime.get_mut(&id) else {
+            return;
+        };
+        rt.zoom_level = 0.0;
+        if let Some(host) = rt.browser.as_ref().and_then(|b| b.host()) {
+            host.set_zoom_level(0.0);
+        }
+    });
+}
+
+pub fn find_in_active_tab(text: &str, forward: bool, match_case: bool, find_next: bool) {
+    let browser = with_state(|s| {
+        let id = s.manager.active_tab()?;
+        s.runtime.get(&id)?.browser.clone()
+    });
+    if let Some(b) = browser
+        && let Some(host) = b.host()
+    {
+        if text.is_empty() {
+            host.stop_finding(1);
+        } else {
+            let query = cef::CefString::from(text);
+            host.find(
+                Some(&query),
+                i32::from(forward),
+                i32::from(match_case),
+                i32::from(find_next),
+            );
+        }
+    }
+}
+
+pub fn stop_find_active_tab() {
+    let browser = with_state(|s| {
+        let id = s.manager.active_tab()?;
+        s.runtime.get(&id)?.browser.clone()
+    });
+    if let Some(b) = browser
+        && let Some(host) = b.host()
+    {
+        host.stop_finding(1);
+    }
+}
+
+pub fn get_permission(origin: &str, kind: PermissionKind) -> Option<PermissionDecision> {
+    with_state(|s| s.permissions.get(origin, kind))
+}
+
+pub fn set_permission(origin: &str, kind: PermissionKind, decision: PermissionDecision) {
+    with_state_mut(|s| {
+        s.permissions.set(origin, kind, decision);
+        let _ = s.permissions.save(&config::permissions_path());
+    });
+}
+
+pub fn remove_permission(origin: &str, kind: PermissionKind) {
+    with_state_mut(|s| {
+        if s.permissions.remove(origin, kind) {
+            let _ = s.permissions.save(&config::permissions_path());
+        }
+    });
+}
+
+pub fn permissions_snapshot() -> PermissionStore {
+    with_state(|s| s.permissions.clone())
 }

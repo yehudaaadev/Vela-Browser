@@ -25,8 +25,9 @@ use windows_sys::Win32::{
             BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL, ODS_DISABLED, ODS_SELECTED,
         },
         Input::KeyboardAndMouse::{
-            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_K, VK_L,
-            VK_P, VK_RETURN, VK_SHIFT, VK_T, VK_W,
+            EnableWindow, GetFocus, GetKeyState, SetFocus, VK_0, VK_1, VK_9, VK_A, VK_ADD,
+            VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F11, VK_F5, VK_K, VK_L, VK_OEM_MINUS,
+            VK_OEM_PLUS, VK_P, VK_RETURN, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
         },
         WindowsAndMessaging::{
             AppendMenuW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
@@ -81,6 +82,22 @@ const ID_MENU_BOOKMARKS: u16 = 1102;
 const ID_MENU_HISTORY: u16 = 1103;
 const ID_MENU_DOWNLOADS: u16 = 1104;
 const ID_MENU_ABOUT: u16 = 1105;
+const ID_MENU_BOOKMARK_PAGE: u16 = 1106;
+
+const ID_FIND_EDIT: u16 = 1201;
+const ID_FIND_PREV: u16 = 1202;
+const ID_FIND_NEXT: u16 = 1203;
+const ID_FIND_CLOSE: u16 = 1204;
+
+thread_local! {
+    static FIND_BAR_OPEN: Cell<bool> = const { Cell::new(false) };
+    static FIND_BAR_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static FIND_PREV_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static FIND_NEXT_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static FIND_CLOSE_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static FULLSCREEN: Cell<bool> = const { Cell::new(false) };
+    static SAVED_WINDOW_RECT: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 1280, bottom: 820 }) };
+}
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
 const ID_TAB_CLOSE_BASE: u16 = 3000;
@@ -996,7 +1013,47 @@ fn layout_chrome_and_browser() {
         if let Some(child) = active_child
             && !child.is_null()
         {
-            MoveWindow(child, 0, CHROME_HEIGHT, width, height - CHROME_HEIGHT, 1);
+            let find_open = FIND_BAR_OPEN.with(|c| c.get());
+            let find_h = if find_open { 32 } else { 0 };
+            if find_open {
+                let fy = CHROME_HEIGHT + 2;
+                let f_edit = FIND_BAR_HWND.with(|c| c.get());
+                let f_prev = FIND_PREV_HWND.with(|c| c.get());
+                let f_next = FIND_NEXT_HWND.with(|c| c.get());
+                let f_close = FIND_CLOSE_HWND.with(|c| c.get());
+                let mut fx = width - 10;
+                for (h, w) in [(f_close, 28), (f_next, 32), (f_prev, 32)] {
+                    fx -= w + 4;
+                    if !h.is_null() {
+                        MoveWindow(h, fx, fy, w, 26, 1);
+                        ShowWindow(h, SW_SHOW);
+                    }
+                }
+                let edit_w = 220.min((fx - 12).max(80));
+                if !f_edit.is_null() {
+                    MoveWindow(f_edit, fx - edit_w - 4, fy, edit_w, 26, 1);
+                    ShowWindow(f_edit, SW_SHOW);
+                }
+            } else {
+                for h in [
+                    FIND_BAR_HWND.with(|c| c.get()),
+                    FIND_PREV_HWND.with(|c| c.get()),
+                    FIND_NEXT_HWND.with(|c| c.get()),
+                    FIND_CLOSE_HWND.with(|c| c.get()),
+                ] {
+                    if !h.is_null() {
+                        ShowWindow(h, SW_HIDE);
+                    }
+                }
+            }
+            MoveWindow(
+                child,
+                0,
+                CHROME_HEIGHT + find_h,
+                width,
+                (height - CHROME_HEIGHT - find_h).max(1),
+                1,
+            );
         }
     }
 }
@@ -1123,6 +1180,18 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_MENU_HISTORY => tabs::open_new_tab(Some("oxyn://history")),
                     ID_MENU_DOWNLOADS => tabs::open_new_tab(Some("oxyn://downloads")),
                     ID_MENU_ABOUT => tabs::open_new_tab(Some("oxyn://about")),
+                    ID_MENU_BOOKMARK_PAGE => {
+                        let _ = tabs::toggle_bookmark_active();
+                    }
+                    ID_FIND_NEXT => {
+                        let q = read_window_text(FIND_BAR_HWND.with(|c| c.get()));
+                        tabs::find_in_active_tab(&q, true, false, true);
+                    }
+                    ID_FIND_PREV => {
+                        let q = read_window_text(FIND_BAR_HWND.with(|c| c.get()));
+                        tabs::find_in_active_tab(&q, false, false, true);
+                    }
+                    ID_FIND_CLOSE => toggle_find_bar(false),
                     ID_BTN_SANDBOX => {
                         let msg = if tabs::is_sandbox_active() {
                             "CEF Windows sandbox is ACTIVE (launched via bootstrap.exe)."
@@ -1148,6 +1217,11 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                     _ => {}
                 }
+            } else if notify_code == windows_sys::Win32::UI::WindowsAndMessaging::EN_CHANGE
+                && cmd_id == ID_FIND_EDIT
+            {
+                let q = read_window_text(FIND_BAR_HWND.with(|c| c.get()));
+                tabs::find_in_active_tab(&q, true, false, false);
             }
             0
         }
@@ -1280,6 +1354,39 @@ fn create_toolbar_controls(parent: HWND) {
         ORIG_EDIT_WNDPROC.with(|cell| cell.set(prev_proc));
     }
 
+    let find_edit = unsafe {
+        let e = CreateWindowExW(
+            0,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            200,
+            26,
+            parent,
+            ID_FIND_EDIT as usize as HMENU,
+            hinstance,
+            ptr::null(),
+        );
+        if !font.is_null() {
+            SendMessageW(e, WM_SETFONT, font as WPARAM, 1);
+        }
+        e
+    };
+    let find_prev = create_btn("<", ID_FIND_PREV);
+    let find_next = create_btn(">", ID_FIND_NEXT);
+    let find_close = create_btn("x", ID_FIND_CLOSE);
+    unsafe {
+        ShowWindow(find_prev, SW_HIDE);
+        ShowWindow(find_next, SW_HIDE);
+        ShowWindow(find_close, SW_HIDE);
+    }
+    FIND_BAR_HWND.with(|c| c.set(find_edit));
+    FIND_PREV_HWND.with(|c| c.set(find_prev));
+    FIND_NEXT_HWND.with(|c| c.set(find_next));
+    FIND_CLOSE_HWND.with(|c| c.set(find_close));
+
     tabs::with_state_mut(|s| {
         s.toolbar.back = back;
         s.toolbar.forward = forward;
@@ -1331,6 +1438,14 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
         tabs::reload_active();
         return true;
     }
+    if vk == VK_F11 {
+        toggle_fullscreen();
+        return true;
+    }
+    if vk == VK_ESCAPE && FIND_BAR_OPEN.with(|c| c.get()) {
+        toggle_find_bar(false);
+        return true;
+    }
     if !is_ctrl_pressed() {
         return false;
     }
@@ -1348,8 +1463,20 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
                 tabs::kill_agent_server();
                 true
             }
+            VK_T => {
+                tabs::reopen_closed_tab();
+                true
+            }
+            VK_TAB => {
+                tabs::cycle_tab(false);
+                true
+            }
             _ => false,
         };
+    }
+    if (VK_1..=VK_9).contains(&vk) {
+        tabs::switch_to_tab_index((vk - VK_1 + 1) as usize);
+        return true;
     }
     match vk {
         VK_T => {
@@ -1364,8 +1491,114 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
             focus_address_bar();
             true
         }
+        VK_D => {
+            let _ = tabs::toggle_bookmark_active();
+            true
+        }
+        VK_F => {
+            toggle_find_bar(true);
+            true
+        }
+        VK_TAB => {
+            tabs::cycle_tab(true);
+            true
+        }
+        VK_OEM_PLUS | VK_ADD => {
+            tabs::adjust_zoom_active(0.5);
+            true
+        }
+        VK_OEM_MINUS | VK_SUBTRACT => {
+            tabs::adjust_zoom_active(-0.5);
+            true
+        }
+        VK_0 => {
+            tabs::reset_zoom_active();
+            true
+        }
         _ => false,
     }
+}
+
+pub fn toggle_find_bar(open: bool) {
+    FIND_BAR_OPEN.with(|c| c.set(open));
+    if !open {
+        tabs::stop_find_active_tab();
+    }
+    layout_chrome_and_browser();
+    if open {
+        let edit = FIND_BAR_HWND.with(|c| c.get());
+        if !edit.is_null() {
+            unsafe {
+                SetFocus(edit);
+                SendMessageW(edit, EM_SETSEL, 0, -1);
+            }
+        }
+    }
+}
+
+pub fn update_find_status(_tab_id: TabId, _ordinal: i32, _total: i32) {
+    // Hooked by OxynFindHandler; reserved for find-bar match counter.
+}
+
+fn toggle_fullscreen() {
+    let main_hwnd = tabs::with_state(|s| s.main_hwnd);
+    if main_hwnd.is_null() {
+        return;
+    }
+    let currently_fs = FULLSCREEN.with(|c| c.get());
+    unsafe {
+        if !currently_fs {
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 1280,
+                bottom: 820,
+            };
+            GetWindowRect(main_hwnd, &mut rc);
+            SAVED_WINDOW_RECT.with(|c| c.set(rc));
+            let sw = GetSystemMetrics(SM_CXSCREEN);
+            let sh = GetSystemMetrics(SM_CYSCREEN);
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                main_hwnd,
+                windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                (WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE) as isize,
+            );
+            MoveWindow(main_hwnd, 0, 0, sw, sh, 1);
+            FULLSCREEN.with(|c| c.set(true));
+        } else {
+            let rc = SAVED_WINDOW_RECT.with(|c| c.get());
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                main_hwnd,
+                windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE) as isize,
+            );
+            MoveWindow(
+                main_hwnd,
+                rc.left,
+                rc.top,
+                (rc.right - rc.left).max(460),
+                (rc.bottom - rc.top).max(320),
+                1,
+            );
+            FULLSCREEN.with(|c| c.set(false));
+        }
+    }
+    layout_chrome_and_browser();
+}
+
+pub fn confirm_yes_no(title: &str, message: &str) -> bool {
+    let parent = tabs::with_state(|s| s.main_hwnd);
+    let t = to_wide(title);
+    let m = to_wide(message);
+    let res = unsafe {
+        MessageBoxW(
+            parent,
+            m.as_ptr(),
+            t.as_ptr(),
+            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    res == IDYES
 }
 
 pub fn focus_address_bar() {
@@ -1474,6 +1707,7 @@ fn show_main_menu(parent: HWND) {
             AppendMenuW(hmenu, MF_STRING, id as usize, w.as_ptr());
         };
         add_item(ID_MENU_NEWTAB, "New Tab\tCtrl+T");
+        add_item(ID_MENU_BOOKMARK_PAGE, "Bookmark This Page\tCtrl+D");
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
         add_item(ID_MENU_BOOKMARKS, "Bookmarks");
         add_item(ID_MENU_HISTORY, "History");

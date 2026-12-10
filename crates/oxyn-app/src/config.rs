@@ -1,6 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 use oxyn_agent::{DEFAULT_AGENT_PORT, DEFAULT_ALLOW_ONCE_TTL_SECS};
+use oxyn_core::session::SessionRestoreMode;
 use oxyn_tabs::DEFAULT_SLEEP_TIMEOUT_SECS;
 
 use crate::theme::ThemeMode;
@@ -28,6 +29,9 @@ pub struct AppConfig {
     pub show_audit_log: bool,
     pub no_sandbox: bool,
     pub theme: ThemeMode,
+    pub history_enabled: bool,
+    pub developer_mode: bool,
+    pub session_restore: SessionRestoreMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +47,9 @@ pub struct PersistedConfig {
     pub agent_denied_domains: Vec<String>,
     pub agent_allow_once_ttl_secs: u64,
     pub theme: ThemeMode,
+    pub history_enabled: bool,
+    pub developer_mode: bool,
+    pub session_restore: SessionRestoreMode,
 }
 
 impl Default for PersistedConfig {
@@ -59,6 +66,9 @@ impl Default for PersistedConfig {
             agent_denied_domains: Vec::new(),
             agent_allow_once_ttl_secs: DEFAULT_ALLOW_ONCE_TTL_SECS,
             theme: ThemeMode::System,
+            history_enabled: true,
+            developer_mode: false,
+            session_restore: SessionRestoreMode::Ask,
         }
     }
 }
@@ -80,6 +90,9 @@ impl AppConfig {
         let agent_denied_domains = persisted.agent_denied_domains;
         let mut agent_allow_once_ttl_secs = persisted.agent_allow_once_ttl_secs;
         let theme = persisted.theme;
+        let history_enabled = persisted.history_enabled;
+        let developer_mode = persisted.developer_mode;
+        let session_restore = persisted.session_restore;
         let mut start_urls: Vec<String> = Vec::new();
         let mut update_filters = false;
         let mut show_audit_log = false;
@@ -164,6 +177,9 @@ impl AppConfig {
             show_audit_log,
             no_sandbox,
             theme,
+            history_enabled,
+            developer_mode,
+            session_restore,
         }
     }
 
@@ -180,6 +196,9 @@ impl AppConfig {
             agent_denied_domains: self.agent_denied_domains.clone(),
             agent_allow_once_ttl_secs: self.agent_allow_once_ttl_secs,
             theme: self.theme,
+            history_enabled: self.history_enabled,
+            developer_mode: self.developer_mode,
+            session_restore: self.session_restore,
         }
     }
 }
@@ -216,6 +235,22 @@ pub fn config_file_path() -> PathBuf {
 
 pub fn filters_dir() -> PathBuf {
     oxyn_data_root().join("filters")
+}
+
+pub fn bookmarks_path() -> PathBuf {
+    oxyn_data_root().join("bookmarks.json")
+}
+
+pub fn history_path() -> PathBuf {
+    oxyn_data_root().join("history.json")
+}
+
+pub fn permissions_path() -> PathBuf {
+    oxyn_data_root().join("permissions.json")
+}
+
+pub fn session_path() -> PathBuf {
+    oxyn_data_root().join("session.json")
 }
 
 pub fn audit_log_path() -> PathBuf {
@@ -322,6 +357,21 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.theme = ThemeMode::parse(&s);
                 }
             }
+            "history_enabled" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.history_enabled = b;
+                }
+            }
+            "developer_mode" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.developer_mode = b;
+                }
+            }
+            "session_restore" => {
+                if let Some(s) = parse_toml_string(val) {
+                    cfg.session_restore = SessionRestoreMode::parse(&s);
+                }
+            }
             _ => {}
         }
     }
@@ -341,7 +391,10 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          agent_allowed_domains = [{}]\n\
          agent_denied_domains = [{}]\n\
          agent_allow_once_ttl_secs = {}\n\
-         theme = \"{}\"\n",
+         theme = \"{}\"\n\
+         history_enabled = {}\n\
+         developer_mode = {}\n\
+         session_restore = \"{}\"\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.adblock_enabled,
@@ -353,6 +406,9 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         format_toml_array(&cfg.agent_denied_domains),
         cfg.agent_allow_once_ttl_secs,
         cfg.theme.as_str(),
+        cfg.history_enabled,
+        cfg.developer_mode,
+        cfg.session_restore.as_str(),
     )
 }
 
@@ -548,6 +604,9 @@ mod tests {
             agent_denied_domains: vec!["bank.example".to_string()],
             agent_allow_once_ttl_secs: 45,
             theme: ThemeMode::Dark,
+            history_enabled: true,
+            developer_mode: false,
+            session_restore: SessionRestoreMode::Ask,
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

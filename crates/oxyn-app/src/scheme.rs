@@ -1,9 +1,7 @@
-use std::{
-    cell::Cell,
-    sync::Arc,
-};
+use std::{cell::Cell, sync::Arc};
 
 use cef::*;
+use oxyn_core::{downloads::DownloadStatus, history::HistoryRange, permissions::PermissionKind};
 
 use crate::tabs;
 
@@ -58,7 +56,8 @@ wrap_scheme_handler_factory! {
                 return None;
             }
 
-            let (status, mime, body) = route_oxyn_request(&url);
+            let body_bytes = read_post_bytes(req);
+            let (status, mime, body) = route_oxyn_request(&url, &body_bytes);
             Some(OxynResourceHandler::new(
                 status,
                 mime.to_string(),
@@ -67,6 +66,25 @@ wrap_scheme_handler_factory! {
             ))
         }
     }
+}
+
+fn read_post_bytes(req: &mut Request) -> Vec<u8> {
+    let Some(post) = req.post_data() else {
+        return Vec::new();
+    };
+    let mut elements: Vec<Option<PostDataElement>> = Vec::new();
+    post.elements(Some(&mut elements));
+    let mut out = Vec::new();
+    for el in elements.into_iter().flatten() {
+        let count = el.bytes_count();
+        if count > 0 && count <= 4 * 1024 * 1024 {
+            let mut buf = vec![0u8; count];
+            let read = el.bytes(count, buf.as_mut_ptr());
+            buf.truncate(read);
+            out.extend_from_slice(&buf);
+        }
+    }
+    out
 }
 
 wrap_resource_handler! {
@@ -140,17 +158,17 @@ wrap_resource_handler! {
     }
 }
 
-fn route_oxyn_request(raw_url: &str) -> (i32, &'static str, String) {
+fn route_oxyn_request(raw_url: &str, post_body: &[u8]) -> (i32, &'static str, String) {
     let trimmed = raw_url.trim();
     let without_scheme = trimmed
         .strip_prefix("oxyn://")
         .or_else(|| trimmed.strip_prefix("OXYN://"))
         .unwrap_or("");
-    let path = without_scheme
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('/');
+    let (path_raw, query_raw) = without_scheme
+        .split_once('?')
+        .map(|(p, q)| (p, q.split('#').next().unwrap_or("")))
+        .unwrap_or((without_scheme.split('#').next().unwrap_or(""), ""));
+    let path = path_raw.trim_end_matches('/');
 
     let is_dark = tabs::with_state(|s| s.config.theme.is_dark());
     let sandbox_active = tabs::is_sandbox_active();
@@ -159,42 +177,74 @@ fn route_oxyn_request(raw_url: &str) -> (i32, &'static str, String) {
     match path {
         "" | "newtab" => (200, "text/html", render_newtab_html(is_dark, sandbox_active, agent_on)),
         "about" => (200, "text/html", render_about_html(is_dark, sandbox_active)),
-        "bookmarks" => (
-            200,
-            "text/html",
-            render_placeholder_html(
-                is_dark,
-                "Bookmarks",
-                "Local bookmarks and Netscape HTML import will appear here.",
-            ),
-        ),
-        "history" => (
-            200,
-            "text/html",
-            render_placeholder_html(
-                is_dark,
-                "History",
-                "Local browsing history and range clearing will appear here.",
-            ),
-        ),
-        "downloads" => (
-            200,
-            "text/html",
-            render_placeholder_html(
-                is_dark,
-                "Downloads",
-                "Active and completed downloads will appear here.",
-            ),
-        ),
-        "settings" => (
-            200,
-            "text/html",
-            render_placeholder_html(
-                is_dark,
-                "Settings",
-                "Use the Settings dialog from the menu, or edit settings directly here once wired.",
-            ),
-        ),
+        "bookmarks" => (200, "text/html", render_bookmarks_html(is_dark)),
+        "history" => {
+            let q = query_param(query_raw, "q").unwrap_or_default();
+            (200, "text/html", render_history_html(is_dark, &q))
+        }
+        "downloads" => (200, "text/html", render_downloads_html(is_dark)),
+        "settings" => (200, "text/html", render_settings_html(is_dark)),
+        "api/bookmarks/remove" => {
+            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u64>().ok()) {
+                tabs::remove_bookmark_by_id(id);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/bookmarks/import" => {
+            let html = String::from_utf8_lossy(post_body);
+            let added = tabs::import_bookmarks_html(&html);
+            (200, "application/json", format!("{{\"ok\":true,\"added\":{added}}}"))
+        }
+        "api/history/clear" => {
+            let range = match query_param(query_raw, "range").as_deref() {
+                Some("1h") => HistoryRange::LastHour,
+                Some("24h") => HistoryRange::Last24Hours,
+                Some("7d") => HistoryRange::Last7Days,
+                _ => HistoryRange::AllTime,
+            };
+            let removed = tabs::clear_history(range);
+            (200, "application/json", format!("{{\"ok\":true,\"removed\":{removed}}}"))
+        }
+        "api/history/toggle" => {
+            let enabled = query_param(query_raw, "enabled").as_deref() == Some("true");
+            tabs::set_history_enabled(enabled);
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/downloads/cancel" => {
+            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                tabs::cancel_download(id);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/downloads/open" => {
+            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                tabs::open_download_file(id);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/downloads/folder" => {
+            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                tabs::open_download_folder(id);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/permissions/remove" => {
+            if let (Some(origin), Some(kind_str)) =
+                (query_param(query_raw, "origin"), query_param(query_raw, "kind"))
+            {
+                let kind = match kind_str.as_str() {
+                    "camera" => Some(PermissionKind::Camera),
+                    "microphone" => Some(PermissionKind::Microphone),
+                    "geolocation" => Some(PermissionKind::Geolocation),
+                    "notifications" => Some(PermissionKind::Notifications),
+                    _ => None,
+                };
+                if let Some(k) = kind {
+                    tabs::remove_permission(&origin, k);
+                }
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
         _ => (
             404,
             "text/html",
@@ -203,21 +253,79 @@ fn route_oxyn_request(raw_url: &str) -> (i32, &'static str, String) {
     }
 }
 
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == key {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn html_esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn base_css(is_dark: bool) -> &'static str {
     if is_dark {
-        "body{font-family:'Segoe UI',sans-serif;background:#111418;color:#e6edf3;margin:0;padding:32px;line-height:1.5}\
-         .card{max-width:680px;margin:24px auto;padding:24px;border:1px solid #2b313a;border-radius:10px;background:#181c22}\
-         h1{margin:0 0 10px;font-size:22px}p{margin:8px 0;color:#9da7b3}\
+        "body{font-family:'Segoe UI',sans-serif;background:#111418;color:#e6edf3;margin:0;padding:24px;line-height:1.5}\
+         .card{max-width:780px;margin:16px auto;padding:24px;border:1px solid #2b313a;border-radius:10px;background:#181c22}\
+         h1{margin:0 0 12px;font-size:22px}p{margin:8px 0;color:#9da7b3}\
          code{background:#22272f;padding:2px 6px;border-radius:4px;color:#e6edf3}\
          .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid #2b313a;margin-right:6px}\
-         a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
+         a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}\
+         .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #2b313a;gap:12px}\
+         button,input[type=text]{background:#22272f;color:#e6edf3;border:1px solid #38414e;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}\
+         button:hover{background:#2d3440}"
     } else {
-        "body{font-family:'Segoe UI',sans-serif;background:#f6f8fa;color:#1f2328;margin:0;padding:32px;line-height:1.5}\
-         .card{max-width:680px;margin:24px auto;padding:24px;border:1px solid #d0d7de;border-radius:10px;background:#ffffff}\
-         h1{margin:0 0 10px;font-size:22px}p{margin:8px 0;color:#59636e}\
+        "body{font-family:'Segoe UI',sans-serif;background:#f6f8fa;color:#1f2328;margin:0;padding:24px;line-height:1.5}\
+         .card{max-width:780px;margin:16px auto;padding:24px;border:1px solid #d0d7de;border-radius:10px;background:#ffffff}\
+         h1{margin:0 0 12px;font-size:22px}p{margin:8px 0;color:#59636e}\
          code{background:#eff1f3;padding:2px 6px;border-radius:4px;color:#1f2328}\
          .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid #d0d7de;margin-right:6px}\
-         a{color:#0969da;text-decoration:none}a:hover{text-decoration:underline}"
+         a{color:#0969da;text-decoration:none}a:hover{text-decoration:underline}\
+         .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #d0d7de;gap:12px}\
+         button,input[type=text]{background:#f6f8fa;color:#1f2328;border:1px solid #d0d7de;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}\
+         button:hover{background:#eaeef2}"
     }
 }
 
@@ -229,12 +337,148 @@ fn render_newtab_html(is_dark: bool, sandbox_active: bool, agent_on: bool) -> St
          <body><div class=\"card\"><h1>Oxyn</h1>\
          <p>Ad-free, memory-efficient, agent-ready desktop browser.</p>\
          <p><span class=\"pill\">{}</span><span class=\"pill\">{}</span></p>\
-         <p>Shortcuts: <code>Ctrl+T</code> new tab, <code>Ctrl+W</code> close tab, <code>Ctrl+L</code> address bar, <code>Ctrl+Shift+K</code> kill AI.</p>\
-         <p><a href=\"oxyn://bookmarks\">Bookmarks</a> · <a href=\"oxyn://history\">History</a> · <a href=\"oxyn://downloads\">Downloads</a> · <a href=\"oxyn://about\">About</a></p>\
+         <p>Shortcuts: <code>Ctrl+T</code> new tab, <code>Ctrl+W</code> close, <code>Ctrl+D</code> bookmark, <code>Ctrl+F</code> find, <code>Ctrl+Shift+K</code> kill AI.</p>\
+         <p><a href=\"oxyn://bookmarks\">Bookmarks</a> · <a href=\"oxyn://history\">History</a> · <a href=\"oxyn://downloads\">Downloads</a> · <a href=\"oxyn://settings\">Settings</a> · <a href=\"oxyn://about\">About</a></p>\
          </div></body></html>",
         base_css(is_dark),
         sbx,
         agent
+    )
+}
+
+fn render_bookmarks_html(is_dark: bool) -> String {
+    let items = tabs::bookmarks_snapshot();
+    let mut rows = String::new();
+    for b in items {
+        rows.push_str(&format!(
+            "<div class=\"row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;opacity:.7\">{u}</div></div>\
+             <button onclick=\"fetch('oxyn://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">Remove</button></div>",
+            id = b.id,
+            u = html_esc(&b.url),
+            t = html_esc(&b.title)
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str("<p>No bookmarks yet. Press <code>Ctrl+D</code> on any page to save it.</p>");
+    }
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Bookmarks - Oxyn</title><style>{}</style></head>\
+         <body><div class=\"card\"><h1>Bookmarks</h1>\
+         <p>Import Netscape HTML: <input type=\"file\" id=\"imp\" accept=\".html,.htm\"> \
+         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('oxyn://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">Import</button></p>\
+         {rows}</div></body></html>",
+        base_css(is_dark),
+    )
+}
+
+fn render_history_html(is_dark: bool, query: &str) -> String {
+    let (enabled, entries) = tabs::history_snapshot(query);
+    let mut rows = String::new();
+    for e in entries {
+        rows.push_str(&format!(
+            "<div class=\"row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;opacity:.7\">{u}</div></div></div>",
+            u = html_esc(&e.url),
+            t = html_esc(&e.title)
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str("<p>No history entries.</p>");
+    }
+    let toggle_label = if enabled { "Disable History" } else { "Enable History" };
+    let next_enabled = if enabled { "false" } else { "true" };
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>History - Oxyn</title><style>{}</style></head>\
+         <body><div class=\"card\"><h1>History</h1>\
+         <p><input type=\"text\" id=\"q\" value=\"{q}\" placeholder=\"Search history...\"> \
+         <button onclick=\"location.href='oxyn://history?q='+encodeURIComponent(document.getElementById('q').value)\">Search</button> \
+         <button onclick=\"fetch('oxyn://api/history/toggle?enabled={next_enabled}',{{method:'POST'}}).then(()=>location.reload())\">{toggle_label}</button></p>\
+         <p>Clear: <button onclick=\"fetch('oxyn://api/history/clear?range=1h',{{method:'POST'}}).then(()=>location.reload())\">Last Hour</button> \
+         <button onclick=\"fetch('oxyn://api/history/clear?range=24h',{{method:'POST'}}).then(()=>location.reload())\">24 Hours</button> \
+         <button onclick=\"fetch('oxyn://api/history/clear?range=7d',{{method:'POST'}}).then(()=>location.reload())\">7 Days</button> \
+         <button onclick=\"fetch('oxyn://api/history/clear?range=all',{{method:'POST'}}).then(()=>location.reload())\">All Time</button></p>\
+         {rows}</div></body></html>",
+        base_css(is_dark),
+        q = html_esc(query),
+    )
+}
+
+fn render_downloads_html(is_dark: bool) -> String {
+    let list = tabs::downloads_snapshot();
+    let mut rows = String::new();
+    for d in list {
+        let status_str = match d.status {
+            DownloadStatus::InProgress => d
+                .progress_percent()
+                .map(|p| format!("Downloading ({p}%)"))
+                .unwrap_or_else(|| "Downloading...".to_string()),
+            DownloadStatus::Completed => "Completed".to_string(),
+            DownloadStatus::Cancelled => "Cancelled".to_string(),
+            DownloadStatus::Blocked => "Blocked".to_string(),
+        };
+        let actions = match d.status {
+            DownloadStatus::InProgress => format!(
+                "<button onclick=\"fetch('oxyn://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">Cancel</button>",
+                d.id
+            ),
+            DownloadStatus::Completed => format!(
+                "<button onclick=\"fetch('oxyn://api/downloads/open?id={}',{{method:'POST'}})\">Open File</button> \
+                 <button onclick=\"fetch('oxyn://api/downloads/folder?id={}',{{method:'POST'}})\">Show Folder</button>",
+                d.id, d.id
+            ),
+            _ => String::new(),
+        };
+        rows.push_str(&format!(
+            "<div class=\"row\"><div><strong>{}</strong><div style=\"font-size:12px;opacity:.7\">{} · {}</div></div><div>{}</div></div>",
+            html_esc(&d.file_name),
+            html_esc(&status_str),
+            html_esc(&d.url),
+            actions
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str("<p>No downloads in this session.</p>");
+    }
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Downloads - Oxyn</title><style>{}</style></head>\
+         <body><div class=\"card\"><h1>Downloads</h1>{rows}</div></body></html>",
+        base_css(is_dark),
+    )
+}
+
+fn render_settings_html(is_dark: bool) -> String {
+    let perms = tabs::permissions_snapshot();
+    let mut perm_rows = String::new();
+    for (origin, map) in perms.entries {
+        for (kind, dec) in map {
+            let kind_key = match kind {
+                PermissionKind::Camera => "camera",
+                PermissionKind::Microphone => "microphone",
+                PermissionKind::Geolocation => "geolocation",
+                PermissionKind::Notifications => "notifications",
+            };
+            perm_rows.push_str(&format!(
+                "<div class=\"row\"><div><code>{}</code> · {} ({:?})</div>\
+                 <button onclick=\"fetch('oxyn://api/permissions/remove?origin='+encodeURIComponent('{}')+'&kind={}',{{method:'POST'}}).then(()=>location.reload())\">Remove</button></div>",
+                html_esc(&origin),
+                kind.label(),
+                dec,
+                html_esc(&origin),
+                kind_key
+            ));
+        }
+    }
+    if perm_rows.is_empty() {
+        perm_rows.push_str("<p>No saved site permissions.</p>");
+    }
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Settings - Oxyn</title><style>{}</style></head>\
+         <body><div class=\"card\"><h1>Settings &amp; Site Permissions</h1>\
+         <p>Use <strong>Menu &rarr; Settings</strong> for adblock, sleep timeout, allowlist, and agent settings.</p>\
+         <h2>Site Permissions (Camera, Mic, Geolocation, Notifications)</h2>\
+         {perm_rows}\
+         <p style=\"margin-top:16px\">Passwords: CEF's built-in password manager is disabled. Use an external password manager.</p>\
+         </div></body></html>",
+        base_css(is_dark),
     )
 }
 
@@ -276,8 +520,8 @@ fn render_placeholder_html(is_dark: bool, title: &str, message: &str) -> String 
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title} - Oxyn</title><style>{css}</style></head>\
          <body><div class=\"card\"><h1>{title}</h1><p>{message}</p>\
          <p><a href=\"oxyn://newtab\">Back to New Tab</a></p></div></body></html>",
-        title = title,
+        title = html_esc(title),
         css = base_css(is_dark),
-        message = message
+        message = html_esc(message)
     )
 }

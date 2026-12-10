@@ -62,9 +62,25 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            disable_builtin_password_manager();
             crate::scheme::register_oxyn_scheme_factory();
             window::create_main_window();
             tabs::open_startup_tabs();
+        }
+    }
+}
+
+fn disable_builtin_password_manager() {
+    let Some(ctx) = request_context_get_global_context() else {
+        return;
+    };
+    let mut val = value_create();
+    if let Some(ref mut v) = val {
+        v.set_bool(0);
+        for pref in ["credentials_enable_service", "profile.password_manager_enabled"] {
+            let name = CefString::from(pref);
+            let mut err = CefString::default();
+            let _ = ctx.set_preference(Some(&name), Some(v), Some(&mut err));
         }
     }
 }
@@ -75,6 +91,10 @@ wrap_client! {
     }
 
     impl Client {
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(OxynContextMenuHandler::new(self.tab_id))
+        }
+
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(OxynDisplayHandler::new(self.tab_id))
         }
@@ -83,12 +103,20 @@ wrap_client! {
             Some(OxynDownloadHandler::new(self.tab_id))
         }
 
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(OxynFindHandler::new(self.tab_id))
+        }
+
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(OxynLifeSpanHandler::new(self.tab_id))
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(OxynLoadHandler::new(self.tab_id))
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(OxynPermissionHandler::new(self.tab_id))
         }
 
         fn request_handler(&self) -> Option<RequestHandler> {
@@ -125,6 +153,23 @@ wrap_download_handler! {
         ) -> ::std::os::raw::c_int {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
             if !tabs::is_tab_agent_controlled(self.tab_id) {
+                if let Some(item) = download_item {
+                    let id = item.id();
+                    let name = suggested_name
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| CefString::from(&item.suggested_file_name()).to_string());
+                    let url = CefString::from(&item.url()).to_string();
+                    tabs::upsert_download(
+                        id,
+                        &url,
+                        &name,
+                        "",
+                        item.received_bytes(),
+                        item.total_bytes(),
+                        oxyn_core::downloads::DownloadStatus::InProgress,
+                    );
+                }
                 return 0;
             }
 
@@ -220,7 +265,8 @@ wrap_download_handler! {
                 return;
             };
             let id = item.id();
-            let should_cancel = CANCELLED_DOWNLOAD_IDS.with(|set| set.borrow().contains(&id));
+            let should_cancel = CANCELLED_DOWNLOAD_IDS.with(|set| set.borrow().contains(&id))
+                || tabs::is_download_cancelled(id);
             if should_cancel {
                 if let Some(cb) = callback {
                     cb.cancel();
@@ -230,6 +276,27 @@ wrap_download_handler! {
                         set.borrow_mut().remove(&id);
                     });
                 }
+            }
+            if !tabs::is_tab_agent_controlled(self.tab_id) {
+                let status = if item.is_canceled() != 0 {
+                    oxyn_core::downloads::DownloadStatus::Cancelled
+                } else if item.is_complete() != 0 {
+                    oxyn_core::downloads::DownloadStatus::Completed
+                } else {
+                    oxyn_core::downloads::DownloadStatus::InProgress
+                };
+                let full_path = CefString::from(&item.full_path()).to_string();
+                let name = CefString::from(&item.suggested_file_name()).to_string();
+                let url = CefString::from(&item.url()).to_string();
+                tabs::upsert_download(
+                    id,
+                    &url,
+                    &name,
+                    &full_path,
+                    item.received_bytes(),
+                    item.total_bytes(),
+                    status,
+                );
             }
         }
     }
@@ -482,6 +549,15 @@ wrap_load_handler! {
                 can_go_back != 0,
                 can_go_forward != 0,
             );
+            if is_loading == 0 {
+                let (url, title) = tabs::with_state(|s| {
+                    s.manager
+                        .get(self.tab_id)
+                        .map(|t| (t.url.clone(), t.title.clone()))
+                        .unwrap_or_default()
+                });
+                tabs::record_history(&url, &title);
+            }
         }
 
         fn on_load_start(
@@ -689,4 +765,265 @@ fn escape_html(input: &str) -> String {
         }
     }
     out
+}
+
+
+wrap_find_handler! {
+    struct OxynFindHandler {
+        tab_id: TabId,
+    }
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: ::std::os::raw::c_int,
+            count: ::std::os::raw::c_int,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: ::std::os::raw::c_int,
+            _final_update: ::std::os::raw::c_int,
+        ) {
+            window::update_find_status(self.tab_id, active_match_ordinal, count);
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct OxynPermissionHandler {
+        tab_id: TabId,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let origin_raw = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
+            let Some(origin) = oxyn_core::permissions::PermissionStore::origin_key(&origin_raw) else {
+                cb.cont(0);
+                return 1;
+            };
+            let mut kinds = Vec::new();
+            if (requested_permissions & (sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE as u32)) != 0 {
+                kinds.push(oxyn_core::permissions::PermissionKind::Camera);
+            }
+            if (requested_permissions & (sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE as u32)) != 0 {
+                kinds.push(oxyn_core::permissions::PermissionKind::Microphone);
+            }
+            if kinds.is_empty() {
+                cb.cont(0);
+                return 1;
+            }
+            for kind in kinds {
+                let allowed = resolve_site_permission(&origin, kind);
+                if !allowed {
+                    cb.cont(0);
+                    return 1;
+                }
+            }
+            cb.cont(requested_permissions);
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let origin_raw = requesting_origin.map(|s| s.to_string()).unwrap_or_default();
+            let Some(origin) = oxyn_core::permissions::PermissionStore::origin_key(&origin_raw) else {
+                cb.cont(PermissionRequestResult::from(
+                    sys::cef_permission_request_result_t::CEF_PERMISSION_RESULT_DENY,
+                ));
+                return 1;
+            };
+
+            let kind = if (requested_permissions
+                & (sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_GEOLOCATION as u32))
+                != 0
+            {
+                Some(oxyn_core::permissions::PermissionKind::Geolocation)
+            } else if (requested_permissions
+                & (sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_NOTIFICATIONS as u32))
+                != 0
+            {
+                Some(oxyn_core::permissions::PermissionKind::Notifications)
+            } else if (requested_permissions
+                & (sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32))
+                != 0
+            {
+                Some(oxyn_core::permissions::PermissionKind::Camera)
+            } else if (requested_permissions
+                & (sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_MIC_STREAM as u32))
+                != 0
+            {
+                Some(oxyn_core::permissions::PermissionKind::Microphone)
+            } else {
+                None
+            };
+
+            let Some(k) = kind else {
+                cb.cont(PermissionRequestResult::from(
+                    sys::cef_permission_request_result_t::CEF_PERMISSION_RESULT_DENY,
+                ));
+                return 1;
+            };
+
+            let allowed = resolve_site_permission(&origin, k);
+            let res = if allowed {
+                sys::cef_permission_request_result_t::CEF_PERMISSION_RESULT_ACCEPT
+            } else {
+                sys::cef_permission_request_result_t::CEF_PERMISSION_RESULT_DENY
+            };
+            cb.cont(PermissionRequestResult::from(res));
+            1
+        }
+    }
+}
+
+fn resolve_site_permission(origin: &str, kind: oxyn_core::permissions::PermissionKind) -> bool {
+    if let Some(decision) = tabs::get_permission(origin, kind) {
+        return decision == oxyn_core::permissions::PermissionDecision::Allow;
+    }
+    let allowed = window::confirm_yes_no(
+        "Site Permission Request",
+        &format!(
+            "Allow {origin} to access {}?\n\nYour choice will be remembered for this site (editable in Settings).",
+            kind.label()
+        ),
+    );
+    tabs::set_permission(
+        origin,
+        kind,
+        if allowed {
+            oxyn_core::permissions::PermissionDecision::Allow
+        } else {
+            oxyn_core::permissions::PermissionDecision::Deny
+        },
+    );
+    allowed
+}
+
+const CTX_BACK: i32 = 26500;
+const CTX_RELOAD: i32 = 26501;
+const CTX_COPY_LINK: i32 = 26502;
+const CTX_OPEN_NEW_TAB: i32 = 26503;
+const CTX_INSPECT: i32 = 26504;
+
+wrap_context_menu_handler! {
+    struct OxynContextMenuHandler {
+        tab_id: TabId,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            let Some(m) = model else {
+                return;
+            };
+            let _ = m.clear();
+            let back = CefString::from("Back");
+            let reload = CefString::from("Reload");
+            let _ = m.add_item(CTX_BACK, Some(&back));
+            let _ = m.add_item(CTX_RELOAD, Some(&reload));
+
+            if let Some(p) = params {
+                let link = CefString::from(&p.link_url()).to_string();
+                if !link.is_empty() {
+                    let _ = m.add_separator();
+                    let open_new = CefString::from("Open Link in New Tab");
+                    let copy_link = CefString::from("Copy Link Address");
+                    let _ = m.add_item(CTX_OPEN_NEW_TAB, Some(&open_new));
+                    let _ = m.add_item(CTX_COPY_LINK, Some(&copy_link));
+                }
+            }
+
+            if tabs::with_state(|s| s.config.developer_mode) {
+                let _ = m.add_separator();
+                let inspect = CefString::from("Inspect Element");
+                let _ = m.add_item(CTX_INSPECT, Some(&inspect));
+            }
+        }
+
+        fn on_context_menu_command(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            command_id: ::std::os::raw::c_int,
+            _event_flags: EventFlags,
+        ) -> ::std::os::raw::c_int {
+            match command_id {
+                CTX_BACK => {
+                    tabs::go_back_active();
+                    1
+                }
+                CTX_RELOAD => {
+                    tabs::reload_active();
+                    1
+                }
+                CTX_COPY_LINK => {
+                    if let Some(p) = params {
+                        let link = CefString::from(&p.link_url()).to_string();
+                        if !link.is_empty() {
+                            window::copy_text_to_clipboard(&link);
+                        }
+                    }
+                    1
+                }
+                CTX_OPEN_NEW_TAB => {
+                    if let Some(p) = params {
+                        let link = CefString::from(&p.link_url()).to_string();
+                        if !link.is_empty() {
+                            tabs::open_new_tab(Some(&link));
+                        }
+                    }
+                    1
+                }
+                CTX_INSPECT => {
+                    if tabs::with_state(|s| s.config.developer_mode)
+                        && let Some(b) = browser
+                        && let Some(host) = b.host()
+                    {
+                        let mut wi = WindowInfo::default();
+                        wi.style = 0x10CF_0000; // WS_OVERLAPPEDWINDOW | WS_VISIBLE
+                        wi.bounds = Rect {
+                            x: 100,
+                            y: 100,
+                            width: 900,
+                            height: 640,
+                        };
+                        let settings = BrowserSettings::default();
+                        let inspect_pt = params
+                            .map(|p| Point {
+                                x: p.xcoord(),
+                                y: p.ycoord(),
+                            })
+                            .unwrap_or_default();
+                        host.show_dev_tools(Some(&wi), None, Some(&settings), Some(&inspect_pt));
+                    }
+                    1
+                }
+                _ => 0,
+            }
+        }
+    }
 }
