@@ -5,12 +5,13 @@ use std::{
 
 use cef::Rect;
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreateSolidBrush,
-        DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-        DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect, FrameRect, HBRUSH,
-        OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+        DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+        DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect, FrameRect, HBRUSH, HDC,
+        InvalidateRect, OUT_DEFAULT_PRECIS, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+        TRANSPARENT,
     },
     System::{
         DataExchange::{
@@ -20,26 +21,30 @@ use windows_sys::Win32::{
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
     },
     UI::{
-        Controls::{BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL},
+        Controls::{
+            BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL, ODS_DISABLED, ODS_SELECTED,
+        },
         Input::KeyboardAndMouse::{
             EnableWindow, GetFocus, GetKeyState, SetFocus, VK_A, VK_CONTROL, VK_F5, VK_K, VK_L,
             VK_P, VK_RETURN, VK_SHIFT, VK_T, VK_W,
         },
         WindowsAndMessaging::{
-            BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_OWNERDRAW,
-            BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreateWindowExW, DefWindowProcW,
-            DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect,
-            GetMessageW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-            HMENU, IDC_ARROW, IDCANCEL, IDOK, IDYES, IsDialogMessageW, KillTimer, LB_ADDSTRING,
-            LB_DELETESTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LBS_NOTIFY,
-            LoadCursorW, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
-            MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, MessageBoxW, MoveWindow, RegisterClassExW,
-            SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW, SetForegroundWindow,
-            SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WM_CHAR,
-            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_SETFONT,
-            WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
-            WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
-            WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            AppendMenuW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
+            BS_OWNERDRAW, BS_PUSHBUTTON, CW_USEDEFAULT, CallWindowProcW, CreatePopupMenu,
+            CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
+            ES_AUTOHSCROLL, GWLP_WNDPROC, GetClientRect, GetMessageW, GetSystemMetrics,
+            GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDCANCEL,
+            IDOK, IDYES, IsDialogMessageW, KillTimer, LB_ADDSTRING, LB_DELETESTRING, LB_GETCOUNT,
+            LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN, LBS_NOTIFY, LoadCursorW, MB_DEFBUTTON2,
+            MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+            MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, RegisterClassExW, SM_CXSCREEN,
+            SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW, SetForegroundWindow, SetTimer,
+            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD,
+            TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WM_CHAR, WM_CLOSE, WM_COMMAND,
+            WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
+            WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER,
+            WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
+            WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -68,6 +73,14 @@ const ID_BTN_COPY_TOKEN: u16 = 1010;
 const ID_BTN_AUDIT: u16 = 1011;
 const ID_BTN_SANDBOX: u16 = 1012;
 const ID_BTN_SETTINGS: u16 = 1013;
+const ID_BTN_SECURITY: u16 = 1014;
+const ID_BTN_MENU: u16 = 1015;
+
+const ID_MENU_NEWTAB: u16 = 1101;
+const ID_MENU_BOOKMARKS: u16 = 1102;
+const ID_MENU_HISTORY: u16 = 1103;
+const ID_MENU_DOWNLOADS: u16 = 1104;
+const ID_MENU_ABOUT: u16 = 1105;
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
 const ID_TAB_CLOSE_BASE: u16 = 3000;
@@ -99,7 +112,7 @@ pub fn create_main_window() {
         hInstance: hinstance,
         hIcon: ptr::null_mut(),
         hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
-        hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
+        hbrBackground: ptr::null_mut(),
         lpszMenuName: ptr::null(),
         lpszClassName: class_name.as_ptr(),
         hIconSm: ptr::null_mut(),
@@ -614,90 +627,90 @@ pub fn sync_nav_buttons() {
         back_hwnd,
         fwd_hwnd,
         reload_hwnd,
-        pin_hwnd,
+        sec_hwnd,
         shield_hwnd,
-        share_hwnd,
         agent_hwnd,
-        tok_hwnd,
-        sbx_hwnd,
+        menu_hwnd,
         can_back,
         can_fwd,
         is_loading,
-        is_pinned,
-        is_agent_tab,
         blocked_count,
         active_url,
     ) = tabs::with_state(|s| {
         let active_id = s.manager.active_tab();
-        let (b, f, l, ai) = active_id
+        let (b, f, l) = active_id
             .and_then(|id| s.runtime.get(&id))
-            .map(|r| (r.can_go_back, r.can_go_forward, r.is_loading, r.agent_controlled))
-            .unwrap_or((false, false, false, false));
-        let (pinned, blocked, url) = active_id
+            .map(|r| (r.can_go_back, r.can_go_forward, r.is_loading))
+            .unwrap_or((false, false, false));
+        let (blocked, url) = active_id
             .and_then(|id| s.manager.get(id))
-            .map(|t| (t.pinned, t.blocked_count, t.url.clone()))
-            .unwrap_or((false, 0, String::new()));
+            .map(|t| (t.blocked_count, t.url.clone()))
+            .unwrap_or((0, String::new()));
         (
             s.toolbar.back,
             s.toolbar.forward,
             s.toolbar.reload,
-            s.toolbar.pin,
+            s.toolbar.security,
             s.toolbar.shield,
-            s.toolbar.share_ai,
             s.toolbar.agent,
-            s.toolbar.copy_token,
-            s.toolbar.sandbox,
+            s.toolbar.menu,
             b,
             f,
             l,
-            pinned,
-            ai,
             blocked,
             url,
         )
     });
 
     let shield_label = format_shield_label(&active_url, blocked_count);
+    let sec_label = format_security_label(&active_url);
     let agent_on = tabs::is_agent_running();
 
     unsafe {
         if !back_hwnd.is_null() {
             EnableWindow(back_hwnd, i32::from(can_back));
+            InvalidateRect(back_hwnd, ptr::null(), 0);
         }
         if !fwd_hwnd.is_null() {
             EnableWindow(fwd_hwnd, i32::from(can_fwd));
+            InvalidateRect(fwd_hwnd, ptr::null(), 0);
         }
         if !reload_hwnd.is_null() {
             let label = to_wide(if is_loading { "X" } else { "R" });
             SetWindowTextW(reload_hwnd, label.as_ptr());
+            InvalidateRect(reload_hwnd, ptr::null(), 0);
         }
-        if !pin_hwnd.is_null() {
-            let label = to_wide(if is_pinned { "[Pin]" } else { "Pin" });
-            SetWindowTextW(pin_hwnd, label.as_ptr());
+        if !sec_hwnd.is_null() {
+            let label = to_wide(sec_label);
+            SetWindowTextW(sec_hwnd, label.as_ptr());
+            InvalidateRect(sec_hwnd, ptr::null(), 0);
         }
         if !shield_hwnd.is_null() {
             let label = to_wide(&shield_label);
             SetWindowTextW(shield_hwnd, label.as_ptr());
-        }
-        if !share_hwnd.is_null() {
-            let label = to_wide(if is_agent_tab { "[AI]" } else { "Share" });
-            SetWindowTextW(share_hwnd, label.as_ptr());
+            InvalidateRect(shield_hwnd, ptr::null(), 0);
         }
         if !agent_hwnd.is_null() {
             let label = to_wide(if agent_on { "Kill AI" } else { "AI:OFF" });
             SetWindowTextW(agent_hwnd, label.as_ptr());
+            InvalidateRect(agent_hwnd, ptr::null(), 0);
         }
-        if !tok_hwnd.is_null() {
-            EnableWindow(tok_hwnd, i32::from(agent_on));
+        if !menu_hwnd.is_null() {
+            InvalidateRect(menu_hwnd, ptr::null(), 0);
         }
-        if !sbx_hwnd.is_null() {
-            let label = to_wide(if tabs::is_sandbox_active() {
-                "SBX:ON"
-            } else {
-                "SBX:OFF"
-            });
-            SetWindowTextW(sbx_hwnd, label.as_ptr());
-        }
+    }
+}
+
+fn format_security_label(url: &str) -> &'static str {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        "HTTPS"
+    } else if lower.starts_with("oxyn://") || lower.starts_with("about:") || lower.is_empty() {
+        "Oxyn"
+    } else if lower.starts_with("http://") {
+        "HTTP"
+    } else {
+        "Local"
     }
 }
 
@@ -819,7 +832,7 @@ pub fn sync_tab_bar() {
                 0,
                 btn_class.as_ptr(),
                 close_w_str.as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 x + select_w,
                 4,
                 close_w,
@@ -897,15 +910,11 @@ fn layout_chrome_and_browser() {
         back,
         forward,
         reload,
+        security,
         address,
-        pin,
         shield,
-        share_ai,
         agent,
-        copy_token,
-        audit,
-        sandbox,
-        settings,
+        menu,
         active_child,
     ) = tabs::with_state(|s| {
         let child = s
@@ -918,15 +927,11 @@ fn layout_chrome_and_browser() {
             s.toolbar.back,
             s.toolbar.forward,
             s.toolbar.reload,
+            s.toolbar.security,
             s.toolbar.address,
-            s.toolbar.pin,
             s.toolbar.shield,
-            s.toolbar.share_ai,
             s.toolbar.agent,
-            s.toolbar.copy_token,
-            s.toolbar.audit,
-            s.toolbar.sandbox,
-            s.toolbar.settings,
+            s.toolbar.menu,
             child,
         )
     });
@@ -950,34 +955,16 @@ fn layout_chrome_and_browser() {
     let nav_y = TAB_BAR_HEIGHT + 4;
     let nav_h = NAV_BAR_HEIGHT - 8;
     let btn_w = 30;
-    let pin_w = 44;
+    let sec_w = 54;
     let shield_w = 72;
-    let share_w = 48;
-    let agent_w = 56;
-    let tok_w = 38;
-    let audit_w = 38;
-    let sbx_w = 56;
-    let settings_w = 58;
+    let agent_w = 64;
+    let menu_w = 48;
     let gap = 4;
     let mut x = 6;
 
-    let right_controls_w = pin_w
-        + gap
-        + shield_w
-        + gap
-        + share_w
-        + gap
-        + agent_w
-        + gap
-        + tok_w
-        + gap
-        + audit_w
-        + gap
-        + sbx_w
-        + gap
-        + settings_w
-        + 8;
-    let addr_w = (width - (x + (btn_w + gap) * 3 + 2) - right_controls_w - gap).max(80);
+    let left_w = (btn_w + gap) * 3 + sec_w + gap + 2;
+    let right_controls_w = shield_w + gap + agent_w + gap + menu_w + 8;
+    let addr_w = (width - (x + left_w) - right_controls_w - gap).max(80);
 
     unsafe {
         if !back.is_null() {
@@ -992,20 +979,15 @@ fn layout_chrome_and_browser() {
             MoveWindow(reload, x, nav_y, btn_w, nav_h, 1);
         }
         x += btn_w + gap + 2;
+        if !security.is_null() {
+            MoveWindow(security, x, nav_y, sec_w, nav_h, 1);
+        }
+        x += sec_w + gap;
         if !address.is_null() {
             MoveWindow(address, x, nav_y, addr_w, nav_h, 1);
         }
         x += addr_w + gap;
-        for (h, w) in [
-            (pin, pin_w),
-            (shield, shield_w),
-            (share_ai, share_w),
-            (agent, agent_w),
-            (copy_token, tok_w),
-            (audit, audit_w),
-            (sandbox, sbx_w),
-            (settings, settings_w),
-        ] {
+        for (h, w) in [(shield, shield_w), (agent, agent_w), (menu, menu_w)] {
             if !h.is_null() {
                 MoveWindow(h, x, nav_y, w, nav_h, 1);
             }
@@ -1041,6 +1023,55 @@ unsafe extern "system" fn main_wnd_proc(
             }
             0
         }
+        WM_ERASEBKGND => {
+            let hdc = wparam as HDC;
+            if !hdc.is_null() {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1280,
+                    bottom: 820,
+                };
+                unsafe {
+                    GetClientRect(hwnd, &mut rc);
+                    let pal = current_palette();
+                    let chrome_rc = RECT {
+                        left: rc.left,
+                        top: rc.top,
+                        right: rc.right,
+                        bottom: CHROME_HEIGHT.min(rc.bottom),
+                    };
+                    let brush = CreateSolidBrush(pal.bg_chrome);
+                    FillRect(hdc, &chrome_rc, brush);
+                    DeleteObject(brush);
+                    let border_rc = RECT {
+                        left: rc.left,
+                        top: (CHROME_HEIGHT - 1).max(0),
+                        right: rc.right,
+                        bottom: CHROME_HEIGHT,
+                    };
+                    let bbrush = CreateSolidBrush(pal.border);
+                    FillRect(hdc, &border_rc, bbrush);
+                    DeleteObject(bbrush);
+                }
+                return 1;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = wparam as HDC;
+            let pal = current_palette();
+            unsafe {
+                SetTextColor(hdc, pal.text_primary);
+                SetBkColor(hdc, pal.bg_address);
+                let brush = CreateSolidBrush(pal.bg_address);
+                return brush as LRESULT;
+            }
+        }
+        WM_SETTINGCHANGE => {
+            refresh_theme_ui();
+            0
+        }
         WM_SIZE => {
             layout_chrome_and_browser();
             sync_tab_bar();
@@ -1049,7 +1080,7 @@ unsafe extern "system" fn main_wnd_proc(
         WM_DRAWITEM => {
             if !lparam.eq(&0) {
                 let dis = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
-                if draw_owner_tab_button(dis) {
+                if draw_owner_control(dis) {
                     return 1;
                 }
             }
@@ -1063,13 +1094,35 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_BTN_BACK => tabs::go_back_active(),
                     ID_BTN_FORWARD => tabs::go_forward_active(),
                     ID_BTN_RELOAD => tabs::reload_active(),
-                    ID_BTN_NEW_TAB => tabs::open_new_tab(None),
+                    ID_BTN_NEW_TAB | ID_MENU_NEWTAB => tabs::open_new_tab(None),
                     ID_BTN_PIN => tabs::toggle_pin_active(),
                     ID_BTN_SHIELD => tabs::toggle_allowlist_active(),
                     ID_BTN_SHARE_AI => tabs::toggle_share_active_tab(),
                     ID_BTN_AGENT => tabs::toggle_agent_server(),
                     ID_BTN_COPY_TOKEN => tabs::copy_agent_token_to_clipboard(),
                     ID_BTN_AUDIT => tabs::show_audit_log_dialog(),
+                    ID_BTN_SECURITY => {
+                        let url = tabs::with_state(|s| {
+                            s.manager
+                                .active_tab()
+                                .and_then(|id| s.manager.get(id))
+                                .map(|t| t.url.clone())
+                                .unwrap_or_default()
+                        });
+                        let label = format_security_label(&url);
+                        let msg = match label {
+                            "HTTPS" => "Connection is encrypted with HTTPS.",
+                            "Oxyn" => "Trusted internal Oxyn page.",
+                            "HTTP" => "Connection is unencrypted HTTP.",
+                            _ => "Local or non-HTTPS resource.",
+                        };
+                        show_info_dialog("Connection Security", msg);
+                    }
+                    ID_BTN_MENU => show_main_menu(hwnd),
+                    ID_MENU_BOOKMARKS => tabs::open_new_tab(Some("oxyn://bookmarks")),
+                    ID_MENU_HISTORY => tabs::open_new_tab(Some("oxyn://history")),
+                    ID_MENU_DOWNLOADS => tabs::open_new_tab(Some("oxyn://downloads")),
+                    ID_MENU_ABOUT => tabs::open_new_tab(Some("oxyn://about")),
                     ID_BTN_SANDBOX => {
                         let msg = if tabs::is_sandbox_active() {
                             "CEF Windows sandbox is ACTIVE (launched via bootstrap.exe)."
@@ -1168,7 +1221,7 @@ fn create_toolbar_controls(parent: HWND) {
                 0,
                 btn_class.as_ptr(),
                 label.as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
                 0,
                 0,
                 32,
@@ -1190,15 +1243,11 @@ fn create_toolbar_controls(parent: HWND) {
     let back = create_btn("<", ID_BTN_BACK);
     let forward = create_btn(">", ID_BTN_FORWARD);
     let reload = create_btn("R", ID_BTN_RELOAD);
+    let security = create_btn("Oxyn", ID_BTN_SECURITY);
     let new_tab = create_btn("+", ID_BTN_NEW_TAB);
-    let pin = create_btn("Pin", ID_BTN_PIN);
     let shield = create_btn("Blk: 0", ID_BTN_SHIELD);
-    let share_ai = create_btn("Share", ID_BTN_SHARE_AI);
     let agent = create_btn("AI:OFF", ID_BTN_AGENT);
-    let copy_token = create_btn("Tok", ID_BTN_COPY_TOKEN);
-    let audit = create_btn("Log", ID_BTN_AUDIT);
-    let sandbox = create_btn("SBX:OFF", ID_BTN_SANDBOX);
-    let settings = create_btn("Settings", ID_BTN_SETTINGS);
+    let menu = create_btn("Menu", ID_BTN_MENU);
 
     let empty = to_wide("");
     let address = unsafe {
@@ -1235,15 +1284,11 @@ fn create_toolbar_controls(parent: HWND) {
         s.toolbar.back = back;
         s.toolbar.forward = forward;
         s.toolbar.reload = reload;
+        s.toolbar.security = security;
         s.toolbar.address = address;
-        s.toolbar.pin = pin;
         s.toolbar.shield = shield;
-        s.toolbar.share_ai = share_ai;
         s.toolbar.agent = agent;
-        s.toolbar.copy_token = copy_token;
-        s.toolbar.audit = audit;
-        s.toolbar.sandbox = sandbox;
-        s.toolbar.settings = settings;
+        s.toolbar.menu = menu;
         s.toolbar.new_tab = new_tab;
         s.toolbar.font = font as isize;
     });
@@ -1355,62 +1400,286 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
 /// Renders owner-drawn tab buttons with distinct visual indicators for active, `[AI]`,
 /// slept, and pinned tabs (beyond text prefixes alone).
-fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT) -> bool {
-    let ctl_id = dis.CtlID as u16;
-    if !(ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
-        return false;
+fn current_palette() -> crate::theme::ThemePalette {
+    let mode = tabs::with_state(|s| s.config.theme);
+    crate::theme::ThemePalette::for_mode(mode)
+}
+
+pub fn refresh_theme_ui() {
+    tabs::with_state(|s| {
+        if !s.main_hwnd.is_null() {
+            unsafe {
+                InvalidateRect(s.main_hwnd, ptr::null(), 1);
+            }
+        }
+        for h in [
+            s.toolbar.back,
+            s.toolbar.forward,
+            s.toolbar.reload,
+            s.toolbar.security,
+            s.toolbar.address,
+            s.toolbar.shield,
+            s.toolbar.agent,
+            s.toolbar.menu,
+            s.toolbar.new_tab,
+        ] {
+            if !h.is_null() {
+                unsafe {
+                    InvalidateRect(h, ptr::null(), 1);
+                }
+            }
+        }
+        for w in &s.tab_widgets {
+            if !w.select_btn.is_null() {
+                unsafe {
+                    InvalidateRect(w.select_btn, ptr::null(), 1);
+                }
+            }
+            if !w.close_btn.is_null() {
+                unsafe {
+                    InvalidateRect(w.close_btn, ptr::null(), 1);
+                }
+            }
+        }
+    });
+}
+
+fn show_main_menu(parent: HWND) {
+    let (menu_btn, agent_on, is_pinned, is_ai_tab, sandbox_on) = tabs::with_state(|s| {
+        let active_id = s.manager.active_tab();
+        let pinned = active_id
+            .and_then(|id| s.manager.get(id))
+            .is_some_and(|t| t.pinned);
+        let ai_tab = active_id
+            .and_then(|id| s.runtime.get(&id))
+            .is_some_and(|r| r.agent_controlled);
+        (
+            s.toolbar.menu,
+            s.agent_handle.is_some(),
+            pinned,
+            ai_tab,
+            s.sandbox_active,
+        )
+    });
+
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return;
+        }
+        let add_item = |id: u16, label: &str| {
+            let w = to_wide(label);
+            AppendMenuW(hmenu, MF_STRING, id as usize, w.as_ptr());
+        };
+        add_item(ID_MENU_NEWTAB, "New Tab\tCtrl+T");
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        add_item(ID_MENU_BOOKMARKS, "Bookmarks");
+        add_item(ID_MENU_HISTORY, "History");
+        add_item(ID_MENU_DOWNLOADS, "Downloads");
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        add_item(
+            ID_BTN_PIN,
+            if is_pinned {
+                "Unpin Tab\tCtrl+Shift+P"
+            } else {
+                "Pin Tab\tCtrl+Shift+P"
+            },
+        );
+        add_item(
+            ID_BTN_SHARE_AI,
+            if is_ai_tab {
+                "Unshare Tab from AI"
+            } else {
+                "Share Tab with AI"
+            },
+        );
+        if agent_on {
+            add_item(ID_BTN_COPY_TOKEN, "Copy Agent Token (30s auto-clear)");
+        }
+        add_item(ID_BTN_AUDIT, "Agent Audit Log");
+        add_item(
+            ID_BTN_SANDBOX,
+            if sandbox_on {
+                "Sandbox: ACTIVE"
+            } else {
+                "Sandbox: OFF"
+            },
+        );
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        add_item(ID_BTN_SETTINGS, "Settings");
+        add_item(ID_MENU_ABOUT, "About Oxyn");
+
+        let mut pt = POINT { x: 0, y: 0 };
+        if !menu_btn.is_null() {
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetWindowRect(menu_btn, &mut rc);
+            pt.x = rc.left;
+            pt.y = rc.bottom;
+        } else {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        }
+
+        SetForegroundWindow(parent);
+        let cmd = TrackPopupMenu(
+            hmenu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            parent,
+            ptr::null(),
+        );
+        DestroyMenu(hmenu);
+        if cmd != 0 {
+            SendMessageW(
+                parent,
+                WM_COMMAND,
+                ((BN_CLICKED as usize) << 16) | (cmd as usize & 0xFFFF),
+                0,
+            );
+        }
     }
+}
+
+fn draw_owner_control(dis: &DRAWITEMSTRUCT) -> bool {
+    let ctl_id = dis.CtlID as u16;
+    if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+        return draw_owner_tab_button(dis, ctl_id);
+    }
+    draw_owner_toolbar_button(dis, ctl_id)
+}
+
+fn draw_owner_toolbar_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
+    let pal = current_palette();
+    let font = tabs::with_state(|s| s.toolbar.font);
+    let is_disabled = (dis.itemState & ODS_DISABLED) != 0;
+    let is_pressed = (dis.itemState & ODS_SELECTED) != 0;
+    let agent_on = tabs::is_agent_running();
+
+    let text = read_window_text(dis.hwndItem);
+    let (bg_color, border_color, text_color) = if ctl_id == ID_BTN_AGENT && agent_on {
+        (
+            if is_pressed { pal.border } else { pal.danger },
+            pal.danger,
+            pal.text_on_accent,
+        )
+    } else if ctl_id == ID_BTN_SECURITY {
+        let sec_col = match text.as_str() {
+            "HTTPS" => pal.success,
+            "HTTP" => pal.warning,
+            _ => pal.accent,
+        };
+        (pal.bg_toolbar_btn, sec_col, sec_col)
+    } else if (ID_TAB_CLOSE_BASE..ID_TAB_CLOSE_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+        (
+            if is_pressed {
+                pal.bg_toolbar_btn_pressed
+            } else {
+                pal.bg_tab_inactive
+            },
+            pal.border,
+            pal.text_muted,
+        )
+    } else {
+        (
+            if is_pressed {
+                pal.bg_toolbar_btn_pressed
+            } else {
+                pal.bg_toolbar_btn
+            },
+            pal.border,
+            if is_disabled {
+                pal.text_muted
+            } else {
+                pal.text_primary
+            },
+        )
+    };
+
+    unsafe {
+        let bg_brush = CreateSolidBrush(bg_color);
+        let border_brush = CreateSolidBrush(border_color);
+        FillRect(dis.hDC, &dis.rcItem, bg_brush);
+        FrameRect(dis.hDC, &dis.rcItem, border_brush);
+
+        let mut label_w = to_wide(&text);
+        let mut text_rc = dis.rcItem;
+        let old_font = if font != 0 {
+            SelectObject(dis.hDC, font as *mut _)
+        } else {
+            ptr::null_mut()
+        };
+        SetBkMode(dis.hDC, TRANSPARENT as i32);
+        SetTextColor(dis.hDC, text_color);
+        DrawTextW(
+            dis.hDC,
+            label_w.as_mut_ptr(),
+            (label_w.len().saturating_sub(1)) as i32,
+            &mut text_rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        if !old_font.is_null() {
+            SelectObject(dis.hDC, old_font);
+        }
+        DeleteObject(bg_brush);
+        DeleteObject(border_brush);
+    }
+    true
+}
+
+fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
     let idx = (ctl_id - ID_TAB_SELECT_BASE) as usize;
     let tab_info = tabs::with_state(|s| {
         let widget = s.tab_widgets.get(idx)?;
         let tab = s.manager.get(widget.id)?;
         let is_active = s.manager.active_tab() == Some(widget.id);
-        let is_ai = s.runtime.get(&widget.id).is_some_and(|r| r.agent_controlled);
+        let (is_ai, is_loading) = s
+            .runtime
+            .get(&widget.id)
+            .map(|r| (r.agent_controlled, r.is_loading))
+            .unwrap_or((false, false));
         Some((
             tab.title.clone(),
             is_active,
             tab.pinned,
             tab.sleep_state == TabSleepState::Slept,
             is_ai,
+            is_loading,
             s.toolbar.font,
         ))
     });
-    let Some((title, is_active, is_pinned, is_slept, is_ai, font)) = tab_info else {
+    let Some((title, is_active, is_pinned, is_slept, is_ai, is_loading, font)) = tab_info else {
         return false;
     };
 
+    let pal = current_palette();
     let bg_color = if is_ai {
-        if is_active {
-            rgb(207, 250, 254)
-        } else {
-            rgb(224, 242, 254)
-        }
+        pal.bg_tab_ai
     } else if is_slept {
-        rgb(228, 230, 235)
+        pal.bg_tab_slept
+    } else if is_pinned && !is_active {
+        pal.bg_tab_pinned
     } else if is_active {
-        rgb(255, 255, 255)
+        pal.bg_tab_active
     } else {
-        rgb(238, 240, 244)
+        pal.bg_tab_inactive
     };
-    let border_color = if is_ai {
-        rgb(14, 116, 144)
-    } else if is_active {
-        rgb(37, 99, 235)
+    let border_color = if is_ai || is_active {
+        pal.border_active
     } else {
-        rgb(196, 200, 208)
+        pal.border
     };
     let text_color = if is_slept {
-        rgb(115, 120, 128)
-    } else if is_ai {
-        rgb(12, 74, 110)
+        pal.text_muted
     } else {
-        rgb(24, 28, 34)
+        pal.text_primary
     };
 
     unsafe {
@@ -1426,7 +1695,7 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT) -> bool {
                 right: (dis.rcItem.left + 5).min(dis.rcItem.right),
                 bottom: dis.rcItem.bottom - 1,
             };
-            let ai_brush = CreateSolidBrush(rgb(8, 145, 178));
+            let ai_brush = CreateSolidBrush(pal.accent);
             FillRect(dis.hDC, &accent, ai_brush);
             DeleteObject(ai_brush);
         }
@@ -1437,7 +1706,7 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT) -> bool {
                 right: dis.rcItem.right - 1,
                 bottom: (dis.rcItem.top + 4).min(dis.rcItem.bottom),
             };
-            let pin_brush = CreateSolidBrush(rgb(217, 119, 6));
+            let pin_brush = CreateSolidBrush(pal.warning);
             FillRect(dis.hDC, &top_bar, pin_brush);
             DeleteObject(pin_brush);
         }
@@ -1448,9 +1717,19 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT) -> bool {
                 right: dis.rcItem.right - 1,
                 bottom: dis.rcItem.bottom - 1,
             };
-            let active_brush = CreateSolidBrush(rgb(37, 99, 235));
+            let active_brush = CreateSolidBrush(if is_loading { pal.warning } else { pal.accent });
             FillRect(dis.hDC, &bottom_bar, active_brush);
             DeleteObject(active_brush);
+        } else if is_loading {
+            let load_bar = RECT {
+                left: dis.rcItem.left + 1,
+                top: (dis.rcItem.bottom - 2).max(dis.rcItem.top),
+                right: dis.rcItem.right - 1,
+                bottom: dis.rcItem.bottom - 1,
+            };
+            let load_brush = CreateSolidBrush(pal.warning);
+            FillRect(dis.hDC, &load_bar, load_brush);
+            DeleteObject(load_brush);
         }
 
         let label = format_tab_label(&title, is_active, is_pinned, is_slept, is_ai);

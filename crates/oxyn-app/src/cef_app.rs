@@ -46,6 +46,10 @@ wrap_app! {
             }
         }
 
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            crate::scheme::register_oxyn_scheme(registrar);
+        }
+
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(OxynBrowserProcessHandler::new())
         }
@@ -58,6 +62,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            crate::scheme::register_oxyn_scheme_factory();
             window::create_main_window();
             tabs::open_startup_tabs();
         }
@@ -260,6 +265,16 @@ wrap_request_handler! {
             let Some(frame) = frame else {
                 return 0;
             };
+            if let Some(ref req) = request {
+                let raw_url = CefString::from(&req.url()).to_string();
+                let referrer = CefString::from(&req.referrer_url()).to_string();
+                if crate::scheme::is_internal_oxyn_url(&raw_url)
+                    && (frame.is_main() == 0
+                        || (!referrer.is_empty() && !crate::scheme::is_internal_oxyn_url(&referrer)))
+                {
+                    return 1;
+                }
+            }
             if frame.is_main() == 0 {
                 return 0;
             }

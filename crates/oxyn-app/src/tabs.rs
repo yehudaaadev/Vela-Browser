@@ -38,6 +38,7 @@ pub struct ToolbarHandles {
     pub back: HWND,
     pub forward: HWND,
     pub reload: HWND,
+    pub security: HWND,
     pub address: HWND,
     pub pin: HWND,
     pub shield: HWND,
@@ -47,6 +48,7 @@ pub struct ToolbarHandles {
     pub audit: HWND,
     pub sandbox: HWND,
     pub settings: HWND,
+    pub menu: HWND,
     pub new_tab: HWND,
     pub font: isize,
 }
@@ -92,6 +94,7 @@ impl Default for BrowserState {
                 agent_allow_once_ttl_secs: oxyn_agent::DEFAULT_ALLOW_ONCE_TTL_SECS,
                 show_audit_log: false,
                 no_sandbox: false,
+                theme: crate::theme::ThemeMode::System,
             },
             agent_handle: None,
             sandbox_active: false,

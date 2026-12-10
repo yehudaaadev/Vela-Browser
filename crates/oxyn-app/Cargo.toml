@@ -20,6 +20,7 @@ sandbox = ["cef/sandbox"]
 cef.workspace = true
 oxyn-adblock = { path = "../oxyn-adblock" }
 oxyn-agent = { path = "../oxyn-agent" }
+oxyn-core = { path = "../oxyn-core" }
 oxyn-tabs = { path = "../oxyn-tabs" }
 serde_json.workspace = true
 

@@ -2,7 +2,9 @@ pub mod agent_bridge;
 pub mod cdp;
 pub mod cef_app;
 pub mod config;
+pub mod scheme;
 pub mod tabs;
+pub mod theme;
 pub mod window;
 
 #[cfg(all(target_os = "windows", feature = "sandbox"))]
