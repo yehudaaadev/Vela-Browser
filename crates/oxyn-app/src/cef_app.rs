@@ -56,6 +56,17 @@ wrap_app! {
                 // on certain display/virtual-adapter stacks while keeping D3D11 hardware GPU.
                 cmd.append_switch(Some(&disable_switch));
             }
+            // GPU fallback path: no GPU-process crash callback exists in this cef-rs
+            // version, so --safe-mode (or OXYN_DISABLE_GPU=1) forces software rendering
+            // when a broken GPU stack is suspected. Chromium itself falls back to
+            // software compositing if the GPU process dies mid-session.
+            let safe_mode_switch = CefString::from("safe-mode");
+            let disable_gpu_switch = CefString::from("disable-gpu");
+            let gpu_fallback_requested = cmd.has_switch(Some(&safe_mode_switch)) != 0
+                || std::env::var("OXYN_DISABLE_GPU").is_ok_and(|v| v.trim() == "1");
+            if gpu_fallback_requested && cmd.has_switch(Some(&disable_gpu_switch)) == 0 {
+                cmd.append_switch(Some(&disable_gpu_switch));
+            }
             for sw in [
                 "disable-background-networking",
                 "disable-component-update",
@@ -396,6 +407,31 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             // Never silently bypass certificate errors.
             0
+        }
+
+        fn on_render_process_terminated(
+            &self,
+            _browser: Option<&mut Browser>,
+            status: TerminationStatus,
+            error_code: ::std::os::raw::c_int,
+            error_string: Option<&CefString>,
+        ) {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            let reason = if status == TerminationStatus::PROCESS_OOM {
+                "Renderer ran out of memory"
+            } else if status == TerminationStatus::PROCESS_WAS_KILLED {
+                "Renderer process was killed"
+            } else if status == TerminationStatus::LAUNCH_FAILED {
+                "Renderer process failed to launch"
+            } else if status == TerminationStatus::INTEGRITY_FAILURE {
+                "Renderer process failed an integrity check"
+            } else if status == TerminationStatus::EVICTED_FOR_MEMORY {
+                "Renderer was evicted to free memory"
+            } else {
+                "Renderer process crashed"
+            };
+            let err = error_string.map(CefString::to_string).unwrap_or_default();
+            tabs::handle_renderer_crash(self.tab_id, reason, error_code, &err);
         }
 
         fn resource_request_handler(

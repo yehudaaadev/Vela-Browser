@@ -226,6 +226,11 @@ fn route_oxyn_request(raw_url: &str, post_body: &[u8]) -> (i32, &'static str, St
             let host = query_param(query_raw, "host").unwrap_or_default();
             (200, "text/html", render_https_warning_html(is_dark, &target, &host))
         }
+        "crash" => {
+            let target = query_param(query_raw, "url").unwrap_or_default();
+            let reason = query_param(query_raw, "reason").unwrap_or_default();
+            (200, "text/html", render_crash_html(is_dark, &target, &reason))
+        }
         "api/https/bypass" => {
             if let Some(host) = query_param(query_raw, "host") {
                 tabs::allow_http_for_session(&host);
@@ -557,6 +562,34 @@ fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str) -> Strin
     )
 }
 
+fn render_crash_html(is_dark: bool, original_url: &str, reason: &str) -> String {
+    let safe_url = html_esc(original_url);
+    let safe_reason = html_esc(if reason.trim().is_empty() {
+        "Renderer process crashed"
+    } else {
+        reason
+    });
+    let reload = if original_url.starts_with("http://") || original_url.starts_with("https://") {
+        format!(
+            "<a class=\"btn\" href=\"{safe_url}\">Reload page</a>"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Tab crashed - Oxyn</title><style>{css}\
+         .btn{{display:inline-block;padding:8px 14px;border:1px solid #38414e;border-radius:6px;text-decoration:none}}\
+         </style></head>\
+         <body><div class=\"card\"><h1>This tab crashed</h1>\
+         <p>{safe_reason}. Only this tab was affected; your other tabs are still open.</p>\
+         <p>Page: <code>{safe_url}</code></p>\
+         <p>{reload} <a class=\"btn\" href=\"oxyn://newtab\">Open a new tab</a></p>\
+         <p style=\"font-size:12px;opacity:.7\">Tips: reload the page, close this tab, or run <code>oxyn-app --safe-mode</code> when troubleshooting.</p>\
+         </div></body></html>",
+        css = base_css(is_dark),
+    )
+}
+
 fn render_about_html(is_dark: bool, sandbox_active: bool, safe_mode: bool) -> String {
     let oxyn_ver = env!("CARGO_PKG_VERSION");
     let cef_ver = format!(
@@ -614,6 +647,17 @@ mod tests {
     fn civil_epoch_is_zero() {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert!(chromium_age_days().is_some());
+    }
+
+    #[test]
+    fn crash_page_escapes_urls_and_only_links_http() {
+        let hostile = "https://example.com/\"'><script>alert(1)</script>";
+        let html = render_crash_html(true, hostile, "Renderer process crashed");
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(html.contains("&lt;script&gt;"));
+
+        let js = render_crash_html(false, "javascript:alert(1)", "crash");
+        assert!(!js.contains("href=\"javascript:"));
     }
 }
 

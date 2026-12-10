@@ -7,8 +7,8 @@ use std::{
 };
 
 use cef::{
-    Browser, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplFrame, ImplRequestContext,
-    Registration,
+    Browser, CefString, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplFrame,
+    ImplRequestContext, Registration,
 };
 use oxyn_agent::{AgentServerConfig, AgentServerHandle, AgentTabInfo, AuditLogger, ElementRef};
 use oxyn_core::{
@@ -44,6 +44,10 @@ pub struct TabRuntime {
     pub agent_controlled: bool,
     pub snapshot_elements: HashMap<String, ElementRef>,
     pub zoom_level: f64,
+    /// Renderer died for this tab; the tab shows a local crash page until reloaded.
+    pub crashed: bool,
+    /// Set when the browser must be recreated with the crash page for this tab.
+    pub crash_recreate_url: Option<String>,
 }
 
 #[derive(Default)]
@@ -313,6 +317,25 @@ pub fn switch_to_tab(tab_id: TabId) {
             return (true, prev_hwnd, None, Some(wake.url), s.main_hwnd);
         }
 
+        // A crashed background tab has no browser; rebuild it with its crash page.
+        let pending_crash = s
+            .runtime
+            .get(&tab_id)
+            .filter(|r| r.browser.is_none())
+            .and_then(|r| r.crash_recreate_url.clone());
+        if let Some(url) = pending_crash {
+            let rt = s.runtime.entry(tab_id).or_default();
+            rt.browser = None;
+            rt.hwnd = None;
+            rt.dev_tools_reg = None;
+            rt.is_loading = true;
+            rt.can_go_back = false;
+            rt.can_go_forward = false;
+            rt.sleeping_in_progress = false;
+            rt.probe_sent_at = None;
+            return (true, prev_hwnd, None, Some(url), s.main_hwnd);
+        }
+
         let next_hwnd = s.runtime.get(&tab_id).and_then(|r| r.hwnd);
         (true, prev_hwnd, next_hwnd, None, s.main_hwnd)
     });
@@ -342,7 +365,7 @@ pub fn switch_to_tab(tab_id: TabId) {
 }
 
 pub fn close_tab(tab_id: TabId) {
-    let (browser, closed_url) = with_state(|s| {
+    let (browser, closed_url) = with_state_mut(|s| {
         let is_ai = s.runtime.get(&tab_id).is_some_and(|r| r.agent_controlled);
         let url = if !is_ai {
             s.manager
@@ -352,6 +375,10 @@ pub fn close_tab(tab_id: TabId) {
         } else {
             None
         };
+        // An explicit close wins over crash recovery: do not rebuild the tab.
+        if let Some(rt) = s.runtime.get_mut(&tab_id) {
+            rt.crash_recreate_url = None;
+        }
         (s.runtime.get(&tab_id).and_then(|r| r.browser.clone()), url)
     });
     if let Some(u) = closed_url {
@@ -840,14 +867,28 @@ pub fn go_forward_active() {
 }
 
 pub fn reload_active() {
-    let (browser, is_loading) = with_state(|s| {
-        s.manager
-            .active_tab()
-            .and_then(|id| s.runtime.get(&id))
-            .map(|r| (r.browser.clone(), r.is_loading))
-            .unwrap_or((None, false))
+    let (browser, is_loading, crashed_url) = with_state(|s| {
+        let active = s.manager.active_tab();
+        let rt = active.and_then(|id| s.runtime.get(&id));
+        let crashed_url = rt
+            .filter(|r| r.crashed)
+            .and_then(|_| active)
+            .and_then(|id| s.manager.get(id))
+            .map(|t| t.url.clone())
+            .filter(|u| !u.is_empty());
+        rt.map(|r| (r.browser.clone(), r.is_loading, crashed_url))
+            .unwrap_or((None, false, None))
     });
     if let Some(b) = browser {
+        if let Some(url) = crashed_url {
+            // Reload after a renderer crash goes back to the original page,
+            // not to the local crash page.
+            if let Some(frame) = b.main_frame() {
+                let cef_url = CefString::from(url.as_str());
+                frame.load_url(Some(&cef_url));
+                return;
+            }
+        }
         if is_loading {
             b.stop_load();
         } else {
@@ -877,9 +918,18 @@ pub fn attach_browser(tab_id: TabId, browser: Browser, child_hwnd: HWND) {
 }
 
 pub fn update_tab_address(tab_id: TabId, url: String) {
+    // The local crash page must not replace the tab's real URL (Reload needs it).
+    if is_crash_page_url(&url) {
+        return;
+    }
     let is_active = with_state_mut(|s| {
         if let Some(tab) = s.manager.get_mut(tab_id) {
             tab.url = url;
+        }
+        if let Some(rt) = s.runtime.get_mut(&tab_id) {
+            // Navigation away from a crash page clears the crashed state.
+            rt.crashed = false;
+            rt.crash_recreate_url = None;
         }
         s.manager.active_tab() == Some(tab_id)
     });
@@ -1071,8 +1121,96 @@ pub fn handle_sleep_probe_result(tab_id: TabId, audible: bool, scroll_y: u32) {
     }
 }
 
-fn sleep_tab_now(tab_id: TabId, scroll_y: u32) {
-    let (browser_opt, child_hwnd_opt) = with_state_mut(|s| {
+/// Handles a terminated renderer for one tab: never takes down the whole app.
+///
+/// The tab is marked crashed and its browser is rebuilt with a local crash page
+/// (no network). If the tab is in the background it is rebuilt on activation.
+pub fn handle_renderer_crash(tab_id: TabId, reason: &str, error_code: i32, error_string: &str) {
+    let mut info: Option<(String, bool, Option<Browser>)> = None;
+    with_state_mut(|s| {
+        if s.closing_window || !s.runtime.contains_key(&tab_id) {
+            return;
+        }
+        let is_active = s.manager.active_tab() == Some(tab_id);
+        let Some(tab) = s.manager.get_mut(tab_id) else {
+            return;
+        };
+        let original_url = tab.url.clone();
+        tab.title = "Tab crashed".to_string();
+        let crash_url = crash_page_url(&original_url, reason);
+        let browser = s.runtime.get_mut(&tab_id).and_then(|rt| {
+            rt.crashed = true;
+            rt.is_loading = false;
+            rt.probe_sent_at = None;
+            rt.snapshot_elements.clear();
+            rt.crash_recreate_url = Some(crash_url);
+            rt.browser.clone()
+        });
+        info = Some((original_url, is_active, browser));
+    });
+
+    let Some((url, is_active, browser)) = info else {
+        return;
+    };
+    eprintln!(
+        "[oxyn] Renderer terminated for tab {} ({url}): {reason} (error {error_code}: {error_string}); tab isolated, other tabs unaffected",
+        tab_id.0
+    );
+
+    if let Some(browser) = browser
+        && let Some(host) = browser.host()
+    {
+        // Rebuild happens in handle_browser_closed (active) or on activation (background).
+        host.close_browser(1);
+    } else if is_active {
+        recreate_crashed_tab_now(tab_id);
+    }
+
+    window::sync_chrome_ui();
+}
+
+fn recreate_crashed_tab_now(tab_id: TabId) {
+    let (crash_url, parent_hwnd) = with_state_mut(|s| {
+        let url = s
+            .runtime
+            .get_mut(&tab_id)
+            .and_then(|rt| rt.crash_recreate_url.take());
+        (url, s.main_hwnd)
+    });
+    if let Some(url) = crash_url
+        && !parent_hwnd.is_null()
+    {
+        let bounds = window::browser_bounds(parent_hwnd);
+        cef_app::create_browser_for_tab(tab_id, parent_hwnd, &bounds, &url);
+    }
+}
+
+pub fn is_crash_page_url(url: &str) -> bool {
+    url.trim_start().to_ascii_lowercase().starts_with("oxyn://crash")
+}
+
+fn crash_page_url(original: &str, reason: &str) -> String {
+    format!(
+        "oxyn://crash?url={}&reason={}",
+        pct_encode(original),
+        pct_encode(reason)
+    )
+}
+
+fn pct_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn sleep_tab_now(tab_id: TabId, scroll_y: u32) {    let (browser_opt, child_hwnd_opt) = with_state_mut(|s| {
         if !s.manager.mark_slept(tab_id, scroll_y) {
             return (None, None);
         }
@@ -1098,10 +1236,21 @@ fn sleep_tab_now(tab_id: TabId, scroll_y: u32) {
 }
 
 pub fn handle_browser_closed(tab_id: TabId) {
-    let was_sleeping = with_state_mut(|s| {
-        if let Some(rt) = s.runtime.get_mut(&tab_id)
-            && rt.sleeping_in_progress
-        {
+    enum AfterClose {
+        Sleeping,
+        RecreateCrash(String, HWND),
+        PendingCrash,
+        Remove,
+    }
+
+    let action = with_state_mut(|s| {
+        let closing = s.closing_window;
+        let is_active = s.manager.active_tab() == Some(tab_id);
+        let parent = s.main_hwnd;
+        let Some(rt) = s.runtime.get_mut(&tab_id) else {
+            return AfterClose::Remove;
+        };
+        if rt.sleeping_in_progress {
             rt.browser = None;
             rt.hwnd = None;
             rt.dev_tools_reg = None;
@@ -1110,14 +1259,44 @@ pub fn handle_browser_closed(tab_id: TabId) {
             rt.can_go_forward = false;
             rt.sleeping_in_progress = false;
             rt.probe_sent_at = None;
-            return true;
+            return AfterClose::Sleeping;
         }
-        false
+        if let Some(url) = rt.crash_recreate_url.take() {
+            rt.browser = None;
+            rt.hwnd = None;
+            rt.dev_tools_reg = None;
+            rt.is_loading = false;
+            rt.can_go_back = false;
+            rt.can_go_forward = false;
+            rt.probe_sent_at = None;
+            if is_active && !closing {
+                return AfterClose::RecreateCrash(url, parent);
+            }
+            // Background crashed tabs are rebuilt when activated.
+            rt.crash_recreate_url = Some(url);
+            return AfterClose::PendingCrash;
+        }
+        AfterClose::Remove
     });
 
-    if was_sleeping {
-        window::sync_chrome_ui();
-        return;
+    match action {
+        AfterClose::Sleeping => {
+            window::sync_chrome_ui();
+            return;
+        }
+        AfterClose::RecreateCrash(url, parent) => {
+            if !parent.is_null() {
+                let bounds = window::browser_bounds(parent);
+                cef_app::create_browser_for_tab(tab_id, parent, &bounds, &url);
+            }
+            window::sync_chrome_ui();
+            return;
+        }
+        AfterClose::PendingCrash => {
+            window::sync_chrome_ui();
+            return;
+        }
+        AfterClose::Remove => {}
     }
 
     remove_tab_record(tab_id);
@@ -1633,5 +1812,22 @@ pub fn spawn_private_window() {
         let _ = std::process::Command::new(exe)
             .arg("--private-window")
             .spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_page_url_round_trips_and_is_recognized() {
+        let original = "https://example.com/a?b=1&c='quoted'#frag";
+        let url = crash_page_url(original, "Renderer process crashed");
+        assert!(is_crash_page_url(&url));
+        assert!(url.starts_with("oxyn://crash?url=https%3A%2F%2Fexample.com"));
+        // No raw quotes/newlines can break out of the query parameter.
+        assert!(!url.contains('\''));
+        assert!(!url.contains('\n'));
+        assert!(!is_crash_page_url("https://example.com/oxyn://crash"));
     }
 }
