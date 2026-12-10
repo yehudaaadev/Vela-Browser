@@ -599,9 +599,7 @@ fn parse_toml_string_array(val: &str) -> Option<Vec<String>> {
                 break;
             }
         }
-        let Some(end) = end else {
-            return None;
-        };
+        let end = end?;
         let s = unescape_toml_str(&after_quote[..end]);
         if !s.is_empty() {
             out.push(s);
@@ -856,5 +854,21 @@ mod tests {
         fs::write(&path, big).unwrap();
         assert_eq!(load_persisted_config(&path), PersistedConfig::default());
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn config_parser_survives_seeded_mutations() {
+        let seed = "search_engine = \"https://kagi.com/search?q={query}\"\n\
+                     sleep_timeout_secs = 180\n\
+                     allowlist = [\"a.example\", \"b.example\"]\n\
+                     agent_enabled = true\n\
+                     # comment\n";
+        for (i, mutant) in oxyn_fuzz::mutate(seed, 0x5EED_0003, 512).into_iter().enumerate() {
+            // Parsing any mangled config must not panic.
+            let cfg = parse_config_toml(&mutant);
+            // And the result must still serialize and re-parse to the same thing.
+            let text = serialize_config_toml(&cfg);
+            assert_eq!(parse_config_toml(&text), cfg, "mutant {i} did not round-trip");
+        }
     }
 }

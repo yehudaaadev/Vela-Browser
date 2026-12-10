@@ -1,3 +1,8 @@
+// HWND is an opaque Win32 handle. The public fns below wrap Win32 calls and null-check
+// their handles internally; marking them `unsafe` would leak the platform detail to
+// every call site in this single-crate app.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::{
     cell::{Cell, RefCell},
     ptr,
@@ -1137,7 +1142,7 @@ unsafe extern "system" fn main_wnd_proc(
                 SetTextColor(hdc, pal.text_primary);
                 SetBkColor(hdc, pal.bg_address);
                 let brush = CreateSolidBrush(pal.bg_address);
-                return brush as LRESULT;
+                brush as LRESULT
             }
         }
         WM_SETTINGCHANGE => {

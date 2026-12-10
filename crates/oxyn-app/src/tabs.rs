@@ -588,7 +588,7 @@ fn save_config_if_allowed(cfg: &config::AppConfig) {
     if cfg.safe_mode {
         return;
     }
-    let _ = config::save_persisted_config(&config::config_file_path(), &cfg.to_persisted());
+    config::save_persisted_config(&config::config_file_path(), &cfg.to_persisted());
 }
 
 pub fn toggle_allowlist_active() {
@@ -902,7 +902,7 @@ pub fn reload_active() {
         let rt = active.and_then(|id| s.runtime.get(&id));
         let crashed_url = rt
             .filter(|r| r.crashed)
-            .and_then(|_| active)
+            .and(active)
             .and_then(|id| s.manager.get(id))
             .map(|t| t.url.clone())
             .filter(|u| !u.is_empty());
@@ -1486,7 +1486,7 @@ pub fn toggle_bookmark_active() -> bool {
     if url.is_empty() || config::is_start_page_url(&url) {
         return false;
     }
-    let added = with_state_mut(|s| {
+    with_state_mut(|s| {
         let now_added = if s.bookmarks.is_bookmarked(&url) {
             s.bookmarks.remove_by_url(&url);
             false
@@ -1495,8 +1495,7 @@ pub fn toggle_bookmark_active() -> bool {
         };
         let _ = s.bookmarks.save(&config::bookmarks_path());
         now_added
-    });
-    added
+    })
 }
 
 pub fn remove_bookmark_by_id(id: u64) -> bool {

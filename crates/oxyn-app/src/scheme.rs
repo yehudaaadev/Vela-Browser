@@ -730,6 +730,17 @@ fn render_about_html(is_dark: bool, sandbox_active: bool, safe_mode: bool) -> St
     )
 }
 
+fn render_placeholder_html(is_dark: bool, title: &str, message: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title} - Oxyn</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{title}</h1><p>{message}</p>\
+         <p><a href=\"oxyn://newtab\">Back to New Tab</a></p></div></body></html>",
+        title = html_esc(title),
+        css = base_css(is_dark),
+        message = html_esc(message)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,15 +832,4 @@ mod tests {
         assert!(!js.contains("id=\"oxyn-proceed\""));
         assert!(!js.contains("data-url"));
     }
-}
-
-fn render_placeholder_html(is_dark: bool, title: &str, message: &str) -> String {
-    format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title} - Oxyn</title><style>{css}</style></head>\
-         <body><div class=\"card\"><h1>{title}</h1><p>{message}</p>\
-         <p><a href=\"oxyn://newtab\">Back to New Tab</a></p></div></body></html>",
-        title = html_esc(title),
-        css = base_css(is_dark),
-        message = html_esc(message)
-    )
 }

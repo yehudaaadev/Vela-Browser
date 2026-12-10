@@ -1,0 +1,10 @@
+[package]
+name = "oxyn-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Stable-toolchain mutation-harness helpers for the in-repo parser fuzz tests
+# (used as a dev-dependency). The nightly-only libFuzzer targets live in `fuzz/`.
+
+[dependencies]

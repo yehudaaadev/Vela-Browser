@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 adblock.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+oxyn-fuzz = { path = "../oxyn-fuzz" }

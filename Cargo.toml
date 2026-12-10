@@ -7,6 +7,7 @@ members = [
     "crates/oxyn-agent",
     "crates/oxyn-core",
     "crates/oxyn-mcp-stdio",
+    "crates/oxyn-fuzz",
 ]
 
 [workspace.package]

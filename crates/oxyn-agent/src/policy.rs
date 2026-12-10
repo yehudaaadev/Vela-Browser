@@ -242,10 +242,8 @@ impl DomainPolicy {
         let target_domain = if href_lower.starts_with("http://") || href_lower.starts_with("https://")
         {
             Some(extract_domain_from_url(href_trimmed))
-        } else if let Some(rest) = href_trimmed.strip_prefix("//") {
-            Some(extract_domain_from_url(&format!("https://{rest}")))
         } else {
-            None
+            href_trimmed.strip_prefix("//").map(|rest| extract_domain_from_url(&format!("https://{rest}")))
         };
         if let Some(ref td) = target_domain
             && !td.is_empty()

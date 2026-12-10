@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util"] }
+
+[dev-dependencies]
+oxyn-fuzz = { path = "../oxyn-fuzz" }

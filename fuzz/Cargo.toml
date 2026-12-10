@@ -1,0 +1,67 @@
+# Nightly-only libFuzzer targets for Oxyn's CEF-free parsers.
+#
+# `cargo fuzz` needs a nightly toolchain plus libFuzzer; this machine has stable only, so
+# these targets are pinned here for later use and are intentionally NOT a workspace member:
+# `cargo build --workspace` / `cargo test --workspace` never touch them.
+#
+# Run (on a machine with nightly + CEF):
+#   cargo +nightly install cargo-fuzz
+#   cd fuzz
+#   cargo +nightly fuzz run bookmark_import   # or: tracking_stripper | chunked_decoder
+#
+# The equivalent stable-toolchain coverage (deterministic seeded mutation harness inside
+# `cargo test`) lives in:
+#   crates/oxyn-core/src/bookmarks.rs  -> bookmark_import_survives_seeded_mutations
+#   crates/oxyn-adblock/src/lib.rs     -> tracking_stripper_survives_seeded_mutations
+#   crates/oxyn-mcp-stdio/src/lib.rs   -> chunked_decoder_survives_seeded_mutations
+#   crates/oxyn-app/src/config.rs      -> config_parser_survives_seeded_mutations
+#
+# `config_parser` has no nightly target here on purpose: its pure parser lives in oxyn-app,
+# which links CEF; fuzzing it in a standalone libFuzzer crate forces a second CEF build
+# graph with no measurable benefit over the stable harness. The stable harness covers it.
+
+[package]
+name = "fuzz"
+version = "0.2.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+# Standalone: keeps the main workspace (and its locked dependency graph) untouched.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oxyn-core = { path = "../crates/oxyn-core" }
+oxyn-adblock = { path = "../crates/oxyn-adblock" }
+oxyn-mcp-stdio = { path = "../crates/oxyn-mcp-stdio" }
+
+[profile.release]
+opt-level = 3
+strip = "debuginfo"
+lto = "fat"
+codegen-units = 1
+
+[[bin]]
+name = "bookmark_import"
+path = "fuzz_targets/bookmark_import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tracking_stripper"
+path = "fuzz_targets/tracking_stripper.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked_decoder"
+path = "fuzz_targets/chunked_decoder.rs"
+test = false
+doc = false
+bench = false

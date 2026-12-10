@@ -1126,13 +1126,15 @@ wrap_context_menu_handler! {
                         && let Some(b) = browser
                         && let Some(host) = b.host()
                     {
-                        let mut wi = WindowInfo::default();
-                        wi.style = 0x10CF_0000; // WS_OVERLAPPEDWINDOW | WS_VISIBLE
-                        wi.bounds = Rect {
-                            x: 100,
-                            y: 100,
-                            width: 900,
-                            height: 640,
+                        let wi = WindowInfo {
+                            style: 0x10CF_0000, // WS_OVERLAPPEDWINDOW | WS_VISIBLE
+                            bounds: Rect {
+                                x: 100,
+                                y: 100,
+                                width: 900,
+                                height: 640,
+                            },
+                            ..Default::default()
                         };
                         let settings = BrowserSettings::default();
                         let inspect_pt = params

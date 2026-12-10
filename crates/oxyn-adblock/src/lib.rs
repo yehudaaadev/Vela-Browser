@@ -574,6 +574,16 @@ mod tests {
     }
 
     #[test]
+    fn tracking_stripper_survives_seeded_mutations() {
+        let seed = "https://example.com/post?utm_source=newsletter&id=42&fbclid=abc#section";
+        for (i, mutant) in oxyn_fuzz::mutate(seed, 0x5EED_0002, 512).into_iter().enumerate() {
+            // Must not panic on any mangled input.
+            let _ = strip_tracking_params(&mutant);
+            let _ = i;
+        }
+    }
+
+    #[test]
     fn serializes_and_deserializes_cached_engine_and_rebuilds_on_change() {
         let tmp = std::env::temp_dir().join(format!(
             "oxyn-adblock-cache-test-{}",

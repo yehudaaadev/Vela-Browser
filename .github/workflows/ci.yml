@@ -43,6 +43,15 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Vulnerability audit (cargo-audit)
+        shell: pwsh
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
       - name: License and advisory check (cargo-deny)
         shell: pwsh
         run: |

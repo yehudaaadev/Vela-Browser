@@ -180,4 +180,29 @@ mod tests {
         assert!(store.remove_by_url("https://example.com"));
         assert!(!store.is_bookmarked("https://example.com"));
     }
+
+    #[test]
+    fn bookmark_import_survives_seeded_mutations() {
+        let seed_html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <DL><p>
+            <DT><A HREF="https://rust-lang.org" ADD_DATE="1700000000">Rust &amp; Cargo</A>
+            <DT><A HREF="javascript:alert(1)">Bad</A>
+            <DT><A HREF="https://example.com?q=&amp;x=1">Query</A>
+            <DT><A HREF='https://single-quoted.example'>Single</A>
+        </DL><p>"#;
+
+        for (i, mutant) in oxyn_fuzz::mutate(seed_html, 0x5EED_0001, 512).into_iter().enumerate() {
+            let mut store = BookmarksStore::default();
+            // Must not panic and must not import anything that is not http(s).
+            let added = store.import_netscape_html(&mutant);
+            assert!(added <= store.items.len(), "mutant {i} reported {added}");
+            for b in &store.items {
+                assert!(
+                    b.url.starts_with("http://") || b.url.starts_with("https://"),
+                    "mutant {i} imported a non-http URL: {}",
+                    b.url
+                );
+            }
+        }
+    }
 }

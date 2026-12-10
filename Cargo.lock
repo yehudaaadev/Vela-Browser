@@ -1194,6 +1194,7 @@ name = "oxyn-adblock"
 version = "0.2.0"
 dependencies = [
  "adblock",
+ "oxyn-fuzz",
  "url",
 ]
 
@@ -1220,6 +1221,7 @@ dependencies = [
  "oxyn-adblock",
  "oxyn-agent",
  "oxyn-core",
+ "oxyn-fuzz",
  "oxyn-tabs",
  "serde_json",
  "url",
@@ -1230,15 +1232,21 @@ dependencies = [
 name = "oxyn-core"
 version = "0.2.0"
 dependencies = [
+ "oxyn-fuzz",
  "serde",
  "serde_json",
  "url",
 ]
 
 [[package]]
+name = "oxyn-fuzz"
+version = "0.2.0"
+
+[[package]]
 name = "oxyn-mcp-stdio"
 version = "0.2.0"
 dependencies = [
+ "oxyn-fuzz",
  "serde_json",
  "tokio",
 ]

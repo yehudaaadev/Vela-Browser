@@ -1,5 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
+use oxyn_mcp_stdio::decode_chunked;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -182,33 +183,4 @@ async fn post_mcp_http(
     Ok((new_sid, out))
 }
 
-fn decode_chunked(input: &str) -> String {
-    let mut out = String::new();
-    let mut rest = input;
-    loop {
-        let Some((len_line, after_len)) = rest.split_once("\r\n") else {
-            break;
-        };
-        let hex_len = len_line.split(';').next().unwrap_or("").trim();
-        let Ok(len) = usize::from_str_radix(hex_len, 16) else {
-            break;
-        };
-        if len == 0 || after_len.len() < len {
-            break;
-        }
-        out.push_str(&after_len[..len]);
-        rest = after_len[len..].strip_prefix("\r\n").unwrap_or(&after_len[len..]);
-    }
-    out
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chunked_decoding_works() {
-        let raw = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        assert_eq!(decode_chunked(raw), "hello world");
-    }
-}

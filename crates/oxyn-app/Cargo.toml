@@ -25,5 +25,8 @@ oxyn-tabs = { path = "../oxyn-tabs" }
 serde_json.workspace = true
 url.workspace = true
 
+[dev-dependencies]
+oxyn-fuzz = { path = "../oxyn-fuzz" }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true
