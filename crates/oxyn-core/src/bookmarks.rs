@@ -41,7 +41,8 @@ impl BookmarksStore {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize bookmarks failed: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("write bookmarks failed: {e}"))
+        crate::atomic::atomic_write(path, json.as_bytes())
+            .map_err(|e| format!("write bookmarks failed: {e}"))
     }
 
     pub fn add(&mut self, url: &str, title: &str) -> Option<Bookmark> {

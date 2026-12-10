@@ -1,3 +1,4 @@
+pub mod atomic;
 pub mod bookmarks;
 pub mod downloads;
 pub mod history;

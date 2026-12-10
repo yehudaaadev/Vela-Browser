@@ -56,10 +56,56 @@ impl SessionState {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize session failed: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("write session failed: {e}"))
+        crate::atomic::atomic_write(path, json.as_bytes())
+            .map_err(|e| format!("write session failed: {e}"))
     }
 
     pub fn clear(path: &Path) {
         let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("oxyn-session-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn session_load_tolerates_missing_and_corrupt_files() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("session.json");
+
+        assert!(SessionState::load(&path).tabs.is_empty());
+
+        fs::write(&path, b"{\"tabs\":[{\"url\":\"https://a.example\"").unwrap();
+        assert!(SessionState::load(&path).tabs.is_empty());
+
+        fs::write(&path, [0xff, 0x00, 0xfe]).unwrap();
+        assert!(SessionState::load(&path).tabs.is_empty());
+
+        let state = SessionState {
+            tabs: vec![SessionTab {
+                url: "https://a.example".into(),
+                title: "A".into(),
+                pinned: true,
+            }],
+            active_index: 0,
+        };
+        state.save(&path).unwrap();
+        let loaded = SessionState::load(&path);
+        assert_eq!(loaded.tabs.len(), 1);
+        assert!(loaded.tabs[0].pinned);
+        assert_eq!(loaded.active_index, 0);
+
+        SessionState::clear(&path);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

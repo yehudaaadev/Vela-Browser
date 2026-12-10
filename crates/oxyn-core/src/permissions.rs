@@ -49,7 +49,8 @@ impl PermissionStore {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize permissions failed: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("write permissions failed: {e}"))
+        crate::atomic::atomic_write(path, json.as_bytes())
+            .map_err(|e| format!("write permissions failed: {e}"))
     }
 
     pub fn origin_key(raw_url: &str) -> Option<String> {

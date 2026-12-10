@@ -50,7 +50,8 @@ impl HistoryStore {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize history failed: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("write history failed: {e}"))
+        crate::atomic::atomic_write(path, json.as_bytes())
+            .map_err(|e| format!("write history failed: {e}"))
     }
 
     pub fn record(&mut self, url: &str, title: &str) {

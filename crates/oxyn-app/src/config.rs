@@ -303,17 +303,28 @@ pub fn agent_token_file_path() -> PathBuf {
 }
 
 pub fn load_persisted_config(path: &std::path::Path) -> PersistedConfig {
-    let Ok(text) = fs::read_to_string(path) else {
-        return PersistedConfig::default();
-    };
-    parse_config_toml(&text)
+    // Refuse to parse absurdly large files (a corrupted or hostile config must not
+    // stall startup); fall back to defaults instead of crashing.
+    match fs::metadata(path) {
+        Ok(meta) if meta.len() > 4 * 1024 * 1024 => return PersistedConfig::default(),
+        Ok(_) => {}
+        Err(_) => return PersistedConfig::default(),
+    }
+    match fs::read(path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => parse_config_toml(&text),
+            Err(_) => PersistedConfig::default(),
+        },
+        Err(_) => PersistedConfig::default(),
+    }
 }
 
 pub fn save_persisted_config(path: &std::path::Path, cfg: &PersistedConfig) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(path, serialize_config_toml(cfg));
+    let text = serialize_config_toml(cfg);
+    let _ = oxyn_core::atomic::atomic_write(path, text.as_bytes());
 }
 
 pub fn parse_config_toml(input: &str) -> PersistedConfig {
@@ -478,12 +489,58 @@ fn format_toml_array(items: &[String]) -> String {
 }
 
 fn escape_toml_str(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_toml_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                if let Ok(code) = u32::from_str_radix(&hex, 16)
+                    && let Some(c) = char::from_u32(code)
+                {
+                    out.push(c);
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 fn parse_toml_string(val: &str) -> Option<String> {
     let inner = val.strip_prefix('"')?.strip_suffix('"')?;
-    Some(inner.replace("\\\"", "\"").replace("\\\\", "\\"))
+    Some(unescape_toml_str(inner))
 }
 
 fn parse_toml_string_array(val: &str) -> Option<Vec<String>> {
@@ -491,14 +548,46 @@ fn parse_toml_string_array(val: &str) -> Option<Vec<String>> {
     if inner.is_empty() {
         return Some(Vec::new());
     }
+    // Scan quoted strings so embedded commas/escaped quotes do not split entries.
     let mut out = Vec::new();
-    for part in inner.split(',') {
-        let trimmed = part.trim();
-        if let Some(s) = parse_toml_string(trimmed)
-            && !s.is_empty()
-        {
+    let mut rest = inner;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let Some(after_quote) = rest.strip_prefix('"') else {
+            // Not a quoted entry; skip to the next comma to stay forgiving.
+            match rest.find(',') {
+                Some(idx) => {
+                    rest = &rest[idx + 1..];
+                    continue;
+                }
+                None => break,
+            }
+        };
+        let mut escaped = false;
+        let mut end = None;
+        for (idx, ch) in after_quote.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end = Some(idx);
+                break;
+            }
+        }
+        let Some(end) = end else {
+            return None;
+        };
+        let s = unescape_toml_str(&after_quote[..end]);
+        if !s.is_empty() {
             out.push(s);
         }
+        rest = &after_quote[end + 1..];
     }
     Some(out)
 }
@@ -671,5 +760,82 @@ mod tests {
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);
+    }
+
+    fn temp_config_path(tag: &str) -> std::path::PathBuf {
+        let dir = env::temp_dir().join(format!("oxyn-cfg-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("config.toml")
+    }
+
+    #[test]
+    fn missing_or_corrupt_config_falls_back_to_defaults() {
+        let path = temp_config_path("missing");
+        assert_eq!(load_persisted_config(&path), PersistedConfig::default());
+
+        // Truncated TOML: unknown partial line is ignored, rest defaults.
+        fs::write(&path, "search_engine = \"https://exa").unwrap();
+        assert_eq!(load_persisted_config(&path), PersistedConfig::default());
+
+        // Binary garbage must not panic.
+        fs::write(&path, [0xff, 0xfe, 0x00, 0x01, 0x80]).unwrap();
+        assert_eq!(load_persisted_config(&path), PersistedConfig::default());
+
+        // Valid key plus junk keeps the valid key.
+        fs::write(
+            &path,
+            "adblock_enabled = false\n\u{0}\u{1}not toml at all\nallowlist = [\"a.example\",\n",
+        )
+        .unwrap();
+        let parsed = load_persisted_config(&path);
+        assert!(!parsed.adblock_enabled);
+        assert_eq!(
+            parsed.search_engine,
+            PersistedConfig::default().search_engine
+        );
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn config_save_is_atomic_and_round_trips_hostile_strings() {
+        let path = temp_config_path("hostile");
+        let cfg = PersistedConfig {
+            search_engine: "https://ex.com/?q={query}&x=\"y\"\\z\nnewline\ttab".to_string(),
+            allowlist: vec![
+                "a.example".to_string(),
+                "comma,inside.example".to_string(),
+                "quote\"inside.example".to_string(),
+            ],
+            ..PersistedConfig::default()
+        };
+        save_persisted_config(&path, &cfg);
+        assert_eq!(load_persisted_config(&path), cfg);
+
+        // Overwriting an existing config still yields a single readable file.
+        let cfg2 = PersistedConfig {
+            sleep_timeout_secs: 42,
+            ..PersistedConfig::default()
+        };
+        save_persisted_config(&path, &cfg2);
+        assert_eq!(load_persisted_config(&path), cfg2);
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn oversized_config_falls_back_to_defaults() {
+        let path = temp_config_path("oversize");
+        let big = vec![b'#'; 4 * 1024 * 1024 + 16];
+        fs::write(&path, big).unwrap();
+        assert_eq!(load_persisted_config(&path), PersistedConfig::default());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
