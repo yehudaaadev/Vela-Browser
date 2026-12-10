@@ -112,11 +112,16 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
     }
 
     let filters_dir = config::filters_dir();
-    let (mut adblock_engine, ab_stats) =
-        oxyn_adblock::AdblockEngine::from_bundled_and_override_cached(
-            Some(&filters_dir),
-            Some(&filters_dir),
-        );
+    let custom_filters = if cfg.safe_mode {
+        eprintln!("[oxyn] SAFE MODE: persisted settings ignored, bundled filter lists only, agent server disabled.");
+        None
+    } else {
+        Some(filters_dir.as_path())
+    };
+    let (mut adblock_engine, ab_stats) = oxyn_adblock::AdblockEngine::from_bundled_and_override_cached(
+        custom_filters,
+        Some(&filters_dir),
+    );
     eprintln!(
         "[oxyn] Adblock engine loaded in {} ms ({})",
         ab_stats.elapsed_ms,

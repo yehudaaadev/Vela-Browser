@@ -125,6 +125,7 @@ impl Default for BrowserState {
                 https_first: true,
                 clear_on_exit: false,
                 private_window: false,
+                safe_mode: false,
             },
             agent_handle: None,
             sandbox_active: false,
@@ -507,10 +508,8 @@ pub fn apply_settings_update(next: SettingsSnapshot) {
                 policy.allow_domain(dom);
             }
         }
-        let persisted = s.config.to_persisted();
-        let _ = config::save_persisted_config(&config::config_file_path(), &persisted);
+        save_config_if_allowed(&s.config);
     });
-
     if let Some(lock) = cef_app::adblock_engine()
         && let Ok(mut eng) = lock.write()
     {
@@ -549,6 +548,15 @@ pub fn is_agent_running() -> bool {
     with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()))
 }
 
+/// Persists the current config unless running in `--safe-mode` (which must not
+/// overwrite the user's real settings with its defaults).
+fn save_config_if_allowed(cfg: &config::AppConfig) {
+    if cfg.safe_mode {
+        return;
+    }
+    let _ = config::save_persisted_config(&config::config_file_path(), &cfg.to_persisted());
+}
+
 pub fn toggle_allowlist_active() {
     let host_opt = with_state(|s| {
         let active = s.manager.active_tab()?;
@@ -570,18 +578,17 @@ pub fn toggle_allowlist_active() {
     };
 
     if let Some(allowlist) = updated_allowlist {
-        let persisted = with_state_mut(|s| {
+        with_state_mut(|s| {
             s.config.allowlist = allowlist;
-            s.config.to_persisted()
+            save_config_if_allowed(&s.config);
         });
-        config::save_persisted_config(&config::config_file_path(), &persisted);
         window::sync_nav_buttons();
         reload_active();
     }
 }
 
 pub fn persist_agent_allowed_domain(domain: &str) {
-    let persisted = with_state_mut(|s| {
+    with_state_mut(|s| {
         if !s
             .config
             .agent_allowed_domains
@@ -591,9 +598,8 @@ pub fn persist_agent_allowed_domain(domain: &str) {
             s.config.agent_allowed_domains.push(domain.to_string());
             s.config.agent_allowed_domains.sort();
         }
-        s.config.to_persisted()
+        save_config_if_allowed(&s.config);
     });
-    config::save_persisted_config(&config::config_file_path(), &persisted);
 }
 
 pub fn list_agent_tabs() -> Vec<AgentTabInfo> {
@@ -1336,13 +1342,12 @@ pub fn history_snapshot(query: &str) -> (bool, Vec<HistoryEntry>) {
 }
 
 pub fn set_history_enabled(enabled: bool) {
-    let persisted = with_state_mut(|s| {
+    with_state_mut(|s| {
         s.config.history_enabled = enabled;
         s.history.enabled = enabled;
         let _ = s.history.save(&config::history_path());
-        s.config.to_persisted()
+        save_config_if_allowed(&s.config);
     });
-    config::save_persisted_config(&config::config_file_path(), &persisted);
 }
 
 pub fn upsert_download(

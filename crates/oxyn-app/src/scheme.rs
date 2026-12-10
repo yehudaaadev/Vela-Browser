@@ -201,10 +201,19 @@ fn route_oxyn_request(raw_url: &str, post_body: &[u8]) -> (i32, &'static str, St
     let is_dark = tabs::with_state(|s| s.config.theme.is_dark());
     let sandbox_active = tabs::is_sandbox_active();
     let agent_on = tabs::with_state(|s| s.agent_handle.is_some());
+    let safe_mode = tabs::with_state(|s| s.config.safe_mode);
 
     match path {
-        "" | "newtab" => (200, "text/html", render_newtab_html(is_dark, sandbox_active, agent_on)),
-        "about" => (200, "text/html", render_about_html(is_dark, sandbox_active)),
+        "" | "newtab" => (
+            200,
+            "text/html",
+            render_newtab_html(is_dark, sandbox_active, agent_on, safe_mode),
+        ),
+        "about" => (
+            200,
+            "text/html",
+            render_about_html(is_dark, sandbox_active, safe_mode),
+        ),
         "bookmarks" => (200, "text/html", render_bookmarks_html(is_dark)),
         "history" => {
             let q = query_param(query_raw, "q").unwrap_or_default();
@@ -372,20 +381,26 @@ fn base_css(is_dark: bool) -> &'static str {
     }
 }
 
-fn render_newtab_html(is_dark: bool, sandbox_active: bool, agent_on: bool) -> String {
+fn render_newtab_html(is_dark: bool, sandbox_active: bool, agent_on: bool, safe_mode: bool) -> String {
     let sbx = if sandbox_active { "Sandbox: ACTIVE" } else { "Sandbox: OFF" };
     let agent = if agent_on { "Agent: ON" } else { "Agent: OFF" };
+    let safe = if safe_mode {
+        "<span class=\"pill\" style=\"color:#f85149\">SAFE MODE</span>"
+    } else {
+        ""
+    };
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>New Tab - Oxyn</title><style>{}</style></head>\
          <body><div class=\"card\"><h1>Oxyn</h1>\
          <p>Ad-free, memory-efficient, agent-ready desktop browser.</p>\
-         <p><span class=\"pill\">{}</span><span class=\"pill\">{}</span></p>\
+         <p><span class=\"pill\">{}</span><span class=\"pill\">{}</span>{}</p>\
          <p>Shortcuts: <code>Ctrl+T</code> new tab, <code>Ctrl+W</code> close, <code>Ctrl+D</code> bookmark, <code>Ctrl+F</code> find, <code>Ctrl+Shift+K</code> kill AI.</p>\
          <p><a href=\"oxyn://bookmarks\">Bookmarks</a> · <a href=\"oxyn://history\">History</a> · <a href=\"oxyn://downloads\">Downloads</a> · <a href=\"oxyn://settings\">Settings</a> · <a href=\"oxyn://about\">About</a></p>\
          </div></body></html>",
         base_css(is_dark),
         sbx,
-        agent
+        agent,
+        safe
     )
 }
 
@@ -542,7 +557,7 @@ fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str) -> Strin
     )
 }
 
-fn render_about_html(is_dark: bool, sandbox_active: bool) -> String {
+fn render_about_html(is_dark: bool, sandbox_active: bool, safe_mode: bool) -> String {
     let oxyn_ver = env!("CARGO_PKG_VERSION");
     let cef_ver = format!(
         "{}.{}.{}",
@@ -558,6 +573,11 @@ fn render_about_html(is_dark: bool, sandbox_active: bool) -> String {
         cef::sys::CHROME_VERSION_PATCH
     );
     let sbx = if sandbox_active { "ACTIVE" } else { "OFF" };
+    let mode_note = if safe_mode {
+        "<p style=\"color:#f85149\"><strong>SAFE MODE:</strong> persisted settings ignored, bundled filter lists only, agent server disabled.</p>"
+    } else {
+        ""
+    };
     let age_note = match chromium_age_days() {
         Some(days) if days > DEFAULT_CHROMIUM_STALE_DAYS => format!(
             "<p style=\"color:#f85149\"><strong>Security Warning:</strong> Bundled Chromium is {days} days old (&gt; {DEFAULT_CHROMIUM_STALE_DAYS} days). Update CEF per <code>docs/updating-cef.md</code>.</p>"
@@ -575,6 +595,7 @@ fn render_about_html(is_dark: bool, sandbox_active: bool) -> String {
          <p>Chromium version: <code>{}</code></p>\
          {age_note}\
          <p>Windows CEF Sandbox: <code>{}</code></p>\
+         {mode_note}\
          <p>License: MPL-2.0</p>\
          </div></body></html>",
         base_css(is_dark),

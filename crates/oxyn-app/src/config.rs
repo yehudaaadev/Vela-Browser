@@ -37,6 +37,9 @@ pub struct AppConfig {
     pub https_first: bool,
     pub clear_on_exit: bool,
     pub private_window: bool,
+    /// Troubleshooting mode: ignore persisted settings, use bundled filter lists only,
+    /// and never start the agent server.
+    pub safe_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +91,15 @@ impl Default for PersistedConfig {
 
 impl AppConfig {
     pub fn from_env_and_args() -> Self {
-        let persisted = load_persisted_config(&config_file_path());
+        let raw_args: Vec<String> = env::args().skip(1).collect();
+        let safe_mode = raw_args.iter().any(|a| a == "--safe-mode");
+        // Safe mode ignores the persisted file entirely so a corrupt or hostile config
+        // cannot influence a troubleshooting session.
+        let persisted = if safe_mode {
+            PersistedConfig::default()
+        } else {
+            load_persisted_config(&config_file_path())
+        };
         let mut search_engine_template = env::var("OXYN_SEARCH_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -116,7 +127,7 @@ impl AppConfig {
         let mut show_audit_log = false;
         let mut no_sandbox = false;
 
-        let mut args = env::args().skip(1);
+        let mut args = raw_args.into_iter();
         while let Some(arg) = args.next() {
             if let Some(val) = arg.strip_prefix("--search-engine=") {
                 if !val.trim().is_empty() {
@@ -181,6 +192,13 @@ impl AppConfig {
             }
         }
 
+        if safe_mode {
+            // Safe mode: defaults only, hermetic filter set, and never the agent server.
+            agent_enabled = false;
+            agent_allow_screenshot = false;
+            update_filters = false;
+        }
+
         Self {
             search_engine_template,
             start_urls,
@@ -205,6 +223,7 @@ impl AppConfig {
             https_first,
             clear_on_exit,
             private_window,
+            safe_mode,
         }
     }
 
