@@ -181,7 +181,21 @@ agent_denied_domains = []
    ```
 5. Click **Settings** to manage adblock, per-site allowlist, sleep timeout, agent server toggle, and agent Always-Allow domains, or click **Log** to inspect the local audit log. Press `Ctrl+Shift+K` / click **Kill AI** to stop the server, revoke the token, and delete the token file immediately.
 
-## Memory Comparison (10 Tabs)
+## Performance and Memory Comparison
+
+### Startup Profiling (Release, Sandboxed)
+
+Measured on `2026-12-14` with `OXYN_PROFILE_STARTUP=1` on `target\release\bundle\oxyn-app.exe` (Windows CEF sandbox ACTIVE, `oxyn://newtab`, same machine below):
+
+| Phase | Time from `run_browser()` | Notes |
+| --- | ---: | --- |
+| `pre_cef_init` | `10 ms` | Config + store init; adblock loading moved off the startup critical path onto a background thread (`oxyn-adblock-init`). |
+| `adblock_ready_at` | `43 ms` | Warm cached EasyList + EasyPrivacy deserialize (`21 ms` inside worker thread; `~114 ms` cold compile on first run), overlapping `cef::initialize`. |
+| `cef_initialized` | `425 ms` | CEF browser process initialized and ready to enter the UI message loop. |
+
+Cosmetic CSS rules are cached per host (bounded 256-host cache, invalidated on allowlist/filter changes), and filter list updates run off the UI thread. Background tab sleeping also monitors system memory load via `GlobalMemoryStatusEx` (default threshold `80%`, configurable via `memory_pressure_sleep_pct`, preserving active/pinned/audible/agent-controlled never-sleep rules).
+
+### Memory Comparison (10 Tabs)
 
 Run the reproducible 10-tab benchmark (The Guardian, BBC News, W3Schools, Forbes,
 IGN, TechCrunch, The Verge, Wikipedia, GitHub `cef-rs`, Hacker News) across Oxyn
