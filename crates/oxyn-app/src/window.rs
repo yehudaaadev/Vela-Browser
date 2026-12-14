@@ -91,6 +91,8 @@ const ID_MENU_ABOUT: u16 = 1105;
 const ID_MENU_BOOKMARK_PAGE: u16 = 1106;
 const ID_MENU_PRIVATE: u16 = 1107;
 const ID_MENU_CRASH_DIR: u16 = 1108;
+const ID_MENU_AGENT_PAUSE: u16 = 1109;
+const ID_MENU_AGENT_STOP: u16 = 1110;
 
 const ID_FIND_EDIT: u16 = 1201;
 const ID_FIND_PREV: u16 = 1202;
@@ -1259,6 +1261,12 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                     ID_MENU_PRIVATE => tabs::spawn_private_window(),
                     ID_MENU_CRASH_DIR => crate::crash::open_crash_folder(),
+                    ID_MENU_AGENT_PAUSE => {
+                        tabs::toggle_pause_agent_task();
+                    }
+                    ID_MENU_AGENT_STOP => {
+                        tabs::stop_agent_task();
+                    }
                     ID_FIND_NEXT => {
                         let q = read_window_text(FIND_BAR_HWND.with(|c| c.get()));
                         tabs::find_in_active_tab(&q, true, false, true);
@@ -1854,6 +1862,16 @@ fn show_main_menu(parent: HWND) {
         );
         if agent_on {
             add_item(ID_BTN_COPY_TOKEN, "Copy Agent Token (30s auto-clear)");
+            let paused = tabs::is_agent_task_paused();
+            add_item(
+                ID_MENU_AGENT_PAUSE,
+                if paused {
+                    "Resume AI Task"
+                } else {
+                    "Pause AI Task"
+                },
+            );
+            add_item(ID_MENU_AGENT_STOP, "Stop AI Task");
         }
         add_item(ID_BTN_AUDIT, "Agent Audit Log");
         add_item(

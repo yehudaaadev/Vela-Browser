@@ -615,6 +615,32 @@ pub fn is_agent_running() -> bool {
     with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.is_running()))
 }
 
+pub fn is_agent_task_paused() -> bool {
+    with_state(|s| {
+        s.agent_handle
+            .as_ref()
+            .and_then(|h| h.task_status())
+            .is_some_and(|st| st.paused)
+    })
+}
+
+pub fn toggle_pause_agent_task() -> bool {
+    with_state(|s| {
+        let Some(h) = s.agent_handle.as_ref() else {
+            return false;
+        };
+        if h.task_status().is_some_and(|st| st.paused) {
+            h.resume_task()
+        } else {
+            h.pause_task()
+        }
+    })
+}
+
+pub fn stop_agent_task() -> bool {
+    with_state(|s| s.agent_handle.as_ref().is_some_and(|h| h.stop_task()))
+}
+
 /// Persists the current config unless running in `--safe-mode` (which must not
 /// overwrite the user's real settings with its defaults).
 fn save_config_if_allowed(cfg: &config::AppConfig) {

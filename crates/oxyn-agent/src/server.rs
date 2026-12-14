@@ -36,6 +36,7 @@ use crate::{
         RateLimiter, SessionToken, delete_token_file, validate_host_header, validate_origin_header,
         write_restricted_token_file,
     },
+    task::{TaskManager, TaskStatusInfo, format_action_preview},
 };
 
 pub const DEFAULT_AGENT_PORT: u16 = 43117;
@@ -76,6 +77,7 @@ pub struct AgentServerHandle {
     running: Arc<AtomicBool>,
     audit: Arc<AuditLogger>,
     policy: Arc<RwLock<DomainPolicy>>,
+    tasks: Arc<RwLock<TaskManager>>,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -105,6 +107,34 @@ impl AgentServerHandle {
 
     pub fn policy(&self) -> Arc<RwLock<DomainPolicy>> {
         self.policy.clone()
+    }
+
+    pub fn pause_task(&self) -> bool {
+        let ok = self.tasks.write().map(|mut t| t.pause()).unwrap_or(false);
+        if ok {
+            self.audit.record("task.pause", None, "", "paused", true);
+        }
+        ok
+    }
+
+    pub fn resume_task(&self) -> bool {
+        let ok = self.tasks.write().map(|mut t| t.resume()).unwrap_or(false);
+        if ok {
+            self.audit.record("task.resume", None, "", "resumed", true);
+        }
+        ok
+    }
+
+    pub fn stop_task(&self) -> bool {
+        let ok = self.tasks.write().map(|mut t| t.stop()).unwrap_or(false);
+        if ok {
+            self.audit.record("task.stop", None, "", "stopped", true);
+        }
+        ok
+    }
+
+    pub fn task_status(&self) -> Option<TaskStatusInfo> {
+        self.tasks.read().ok().and_then(|t| t.status())
     }
 
     pub fn token_file_path(&self) -> Option<&Path> {
@@ -188,10 +218,31 @@ struct SharedAgentContext {
     bridge: Arc<dyn BrowserBridge>,
     policy: Arc<RwLock<DomainPolicy>>,
     audit: Arc<AuditLogger>,
+    tasks: Arc<RwLock<TaskManager>>,
     allow_screenshot: bool,
 }
 
 impl SharedAgentContext {
+    fn check_task_guard(
+        &self,
+        tool: &str,
+        tab_id: Option<u32>,
+        domain: &str,
+        target_key: &str,
+        detail: &str,
+    ) -> Result<(), String> {
+        let preview = format_action_preview(tool, domain, detail);
+        let res = self
+            .tasks
+            .write()
+            .map_err(|_| "Task manager lock poisoned".to_string())?
+            .check_and_record_action(tool, domain, target_key, &preview);
+        if let Err(ref reason) = res {
+            self.audit.record(tool, tab_id, domain, "task_deny", false);
+            return Err(reason.clone());
+        }
+        Ok(())
+    }
     fn check_navigation_permission(
         &self,
         tool: &str,
@@ -208,6 +259,8 @@ impl SharedAgentContext {
             .ok()
             .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
             .unwrap_or_default();
+
+        self.check_task_guard(tool, tab_id, &domain, url, url)?;
 
         match decision {
             PermissionDecision::Allow => {
@@ -336,6 +389,35 @@ struct ScrollParams {
     dx: i32,
     /// Vertical scroll delta in pixels (positive scrolls down, negative scrolls up).
     dy: i32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TaskStartParams {
+    /// Short human-readable goal for this agent task session.
+    goal: String,
+    /// Optional list of allowed domains (e.g. ["wikipedia.org"]) scoping this task.
+    #[serde(default)]
+    allowed_domains: Vec<String>,
+    /// Maximum tool steps allowed for this task (default 50, max 500).
+    max_steps: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PageGetTextParams {
+    /// Numeric ID of an agent-controlled or user-shared tab.
+    tab_id: u32,
+    /// Optional maximum characters to return (default 8000, max 12000).
+    max_chars: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PageFindParams {
+    /// Numeric ID of an agent-controlled or user-shared tab.
+    tab_id: u32,
+    /// Case-insensitive text substring to find in the page accessibility tree.
+    query: String,
+    /// Optional maximum number of matching lines to return (default 20, max 50).
+    max_matches: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -541,6 +623,13 @@ impl OxynMcpService {
         let tab_id = params.tab_id;
         let res = tokio::task::spawn_blocking(move || {
             let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard(
+                "page.snapshot",
+                Some(tab_id),
+                &domain,
+                &tab_id.to_string(),
+                "snapshot page",
+            )?;
             let out = ctx.bridge.snapshot_tab(tab_id);
             ctx.audit.record(
                 "page.snapshot",
@@ -574,6 +663,13 @@ impl OxynMcpService {
         let res = tokio::task::spawn_blocking(move || {
             let meta = ctx.bridge.inspect_element(tab_id, &element_id)?;
             let domain = extract_domain(&meta.page_url);
+            ctx.check_task_guard(
+                "page.click",
+                Some(tab_id),
+                &domain,
+                &element_id,
+                &format!("click {} '{}'", meta.role, meta.label),
+            )?;
             let decision = ctx
                 .policy
                 .read()
@@ -636,6 +732,13 @@ impl OxynMcpService {
         let res = tokio::task::spawn_blocking(move || {
             let meta = ctx.bridge.inspect_element(tab_id, &element_id)?;
             let domain = extract_domain(&meta.page_url);
+            ctx.check_task_guard(
+                "page.type",
+                Some(tab_id),
+                &domain,
+                &element_id,
+                &format!("type into {} '{}'", meta.role, meta.label),
+            )?;
             let decision = ctx
                 .policy
                 .read()
@@ -699,6 +802,13 @@ impl OxynMcpService {
         let dy = params.dy;
         let res = tokio::task::spawn_blocking(move || {
             let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard(
+                "page.scroll",
+                Some(tab_id),
+                &domain,
+                &format!("{tab_id}:{dx}:{dy}"),
+                &format!("scroll ({dx}, {dy})"),
+            )?;
             let out = ctx.bridge.scroll_tab(tab_id, dx, dy);
             ctx.audit.record(
                 "page.scroll",
@@ -741,6 +851,13 @@ impl OxynMcpService {
         let tab_id = params.tab_id;
         let res = tokio::task::spawn_blocking(move || {
             let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard(
+                "page.screenshot",
+                Some(tab_id),
+                &domain,
+                &tab_id.to_string(),
+                "capture screenshot",
+            )?;
             let out = ctx.bridge.screenshot_tab(tab_id);
             ctx.audit.record(
                 "page.screenshot",
@@ -759,6 +876,141 @@ impl OxynMcpService {
                 b64_png,
                 "image/png",
             )])),
+            Err(err) => Err(McpError::invalid_params(err, None)),
+        }
+    }
+
+    #[tool(
+        name = "task.start",
+        description = "Start a scoped agent task session with optional domain allowlist and step budget."
+    )]
+    async fn task_start(
+        &self,
+        Parameters(params): Parameters<TaskStartParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let info = self
+            .ctx
+            .tasks
+            .write()
+            .map_err(|_| McpError::internal_error("Task manager lock poisoned", None))?
+            .start_task(params.goal, params.allowed_domains, params.max_steps);
+        self.ctx
+            .audit
+            .record("task.start", None, "", "allow", true);
+        let json = serde_json::to_string_pretty(&info)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "task.status",
+        description = "Inspect the active agent task session, step budget, scoped domains, and recent action previews."
+    )]
+    async fn task_status(&self) -> Result<CallToolResult, McpError> {
+        let status = self
+            .ctx
+            .tasks
+            .read()
+            .map_err(|_| McpError::internal_error("Task manager lock poisoned", None))?
+            .status();
+        let json = serde_json::to_string_pretty(&status)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "task.end",
+        description = "End and clear the active agent task session."
+    )]
+    async fn task_end(&self) -> Result<CallToolResult, McpError> {
+        let ended = self
+            .ctx
+            .tasks
+            .write()
+            .map_err(|_| McpError::internal_error("Task manager lock poisoned", None))?
+            .end_task();
+        self.ctx
+            .audit
+            .record("task.end", None, "", "allow", true);
+        Ok(CallToolResult::success(vec![Content::text(format!(
+            "{{\"ended\":{ended}}}"
+        ))]))
+    }
+
+    #[tool(
+        name = "page.get_text",
+        description = "Extract visible page text from an agent-controlled tab via the accessibility tree (no arbitrary JS). Output is untrusted web content."
+    )]
+    async fn page_get_text(
+        &self,
+        Parameters(params): Parameters<PageGetTextParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let tab_id = params.tab_id;
+        let max_chars = params.max_chars.unwrap_or(8_000).clamp(100, 12_000);
+        let res = tokio::task::spawn_blocking(move || {
+            let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard("page.get_text", Some(tab_id), &domain, &tab_id.to_string(), "extract text")?;
+            let snap = ctx.bridge.snapshot_tab(tab_id)?;
+            let text: String = snap.text.chars().take(max_chars).collect();
+            ctx.audit
+                .record("page.get_text", Some(tab_id), &domain, "allow", true);
+            Ok::<String, String>(text)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("Bridge task failed: {e}"), None))?;
+
+        match res {
+            Ok(text) => Ok(CallToolResult::success(vec![Content::text(text)])),
+            Err(err) => Err(McpError::invalid_params(err, None)),
+        }
+    }
+
+    #[tool(
+        name = "page.find",
+        description = "Search visible text and interactive elements in an agent-controlled tab via the accessibility tree (no arbitrary JS)."
+    )]
+    async fn page_find(
+        &self,
+        Parameters(params): Parameters<PageFindParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let tab_id = params.tab_id;
+        let query = params.query.trim().to_string();
+        if query.is_empty() {
+            return Err(McpError::invalid_params("query must not be empty", None));
+        }
+        let max_matches = params.max_matches.unwrap_or(20).clamp(1, 50);
+        let res = tokio::task::spawn_blocking(move || {
+            let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard("page.find", Some(tab_id), &domain, &query, &query)?;
+            let snap = ctx.bridge.snapshot_tab(tab_id)?;
+            let needle = query.to_ascii_lowercase();
+            let matches: Vec<String> = snap
+                .text
+                .lines()
+                .filter(|line| line.to_ascii_lowercase().contains(&needle))
+                .take(max_matches)
+                .map(str::to_string)
+                .collect();
+            ctx.audit
+                .record("page.find", Some(tab_id), &domain, "allow", true);
+            let out = if matches.is_empty() {
+                format!("--- BEGIN UNTRUSTED PAGE FIND ---\nNo matches for \"{query}\".\n--- END UNTRUSTED PAGE FIND ---")
+            } else {
+                format!(
+                    "--- BEGIN UNTRUSTED PAGE FIND ({} match(es)) ---\n{}\n--- END UNTRUSTED PAGE FIND ---",
+                    matches.len(),
+                    matches.join("\n")
+                )
+            };
+            Ok::<String, String>(out)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("Bridge task failed: {e}"), None))?;
+
+        match res {
+            Ok(text) => Ok(CallToolResult::success(vec![Content::text(text)])),
             Err(err) => Err(McpError::invalid_params(err, None)),
         }
     }
@@ -810,6 +1062,7 @@ pub fn start_agent_server(
     let mut domain_policy = DomainPolicy::new(config.allowed_domains, config.denied_domains);
     domain_policy.set_allow_once_ttl(Duration::from_secs(config.allow_once_ttl_secs));
     let policy = Arc::new(RwLock::new(domain_policy));
+    let tasks = Arc::new(RwLock::new(TaskManager::default()));
 
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], config.port));
     let std_listener = std::net::TcpListener::bind(bind_addr)
@@ -834,6 +1087,7 @@ pub fn start_agent_server(
         bridge,
         policy: policy.clone(),
         audit: audit.clone(),
+        tasks: tasks.clone(),
         allow_screenshot: config.allow_screenshot,
     };
 
@@ -910,6 +1164,7 @@ pub fn start_agent_server(
         running,
         audit,
         policy,
+        tasks,
         _thread: Some(handle),
     })
 }

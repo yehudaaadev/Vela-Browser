@@ -11,6 +11,7 @@ pub mod policy;
 pub mod security;
 pub mod server;
 pub mod snapshot;
+pub mod task;
 
 pub use audit::AuditLogger;
 pub use bridge::{AgentTabInfo, BrowserBridge, ConfirmDecision, ElementMetadata};
@@ -26,3 +27,4 @@ pub use security::{
 };
 pub use server::{AgentServerConfig, AgentServerHandle, DEFAULT_AGENT_PORT, start_agent_server};
 pub use snapshot::{ElementRef, SnapshotResult, format_ax_tree};
+pub use task::{TaskManager, TaskStatusInfo, format_action_preview};
