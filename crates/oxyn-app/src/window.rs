@@ -27,12 +27,13 @@ use windows_sys::Win32::{
     },
     UI::{
         Controls::{
-            BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL, ODS_DISABLED, ODS_SELECTED,
+            BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL, ODS_DISABLED, ODS_FOCUS,
+            ODS_SELECTED,
         },
         Input::KeyboardAndMouse::{
             EnableWindow, GetFocus, GetKeyState, SetFocus, VK_0, VK_1, VK_9, VK_A, VK_ADD,
-            VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F11, VK_F5, VK_K, VK_L, VK_N, VK_OEM_MINUS,
-            VK_OEM_PLUS, VK_P, VK_RETURN, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
+            VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F5, VK_F6, VK_F11, VK_K, VK_L, VK_N,
+            VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_RETURN, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
         },
         WindowsAndMessaging::{
             AppendMenuW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
@@ -276,7 +277,7 @@ pub fn show_confirm_dialog(title: &str, prompt: &str, domain: &str) -> ConfirmDe
 
     let font = unsafe {
         CreateFontW(
-            -14,
+            crate::theme::scaled_font_height(-14),
             0,
             0,
             0,
@@ -1351,7 +1352,7 @@ fn create_toolbar_controls(parent: HWND) {
 
     let font = unsafe {
         CreateFontW(
-            -14,
+            crate::theme::scaled_font_height(-14),
             0,
             0,
             0,
@@ -1547,6 +1548,10 @@ unsafe extern "system" fn address_edit_proc(
 
 fn handle_shortcut(wparam: WPARAM) -> bool {
     let vk = (wparam & 0xFFFF) as u16;
+    if vk == VK_F6 {
+        cycle_chrome_focus(!is_shift_pressed());
+        return true;
+    }
     if vk == VK_F5 {
         tabs::reload_active();
         return true;
@@ -1901,6 +1906,70 @@ fn show_main_menu(parent: HWND) {
     }
 }
 
+fn draw_focus_ring(hdc: HDC, rc: &RECT, color: u32) {
+    let inner = RECT {
+        left: rc.left + 1,
+        top: rc.top + 1,
+        right: (rc.right - 1).max(rc.left + 1),
+        bottom: (rc.bottom - 1).max(rc.top + 1),
+    };
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        FrameRect(hdc, rc, brush);
+        FrameRect(hdc, &inner, brush);
+        DeleteObject(brush);
+    }
+}
+
+fn cycle_chrome_focus(forward: bool) {
+    let controls: Vec<HWND> = tabs::with_state(|s| {
+        let mut list = Vec::new();
+        for w in &s.tab_widgets {
+            if !w.select_btn.is_null() {
+                list.push(w.select_btn);
+            }
+        }
+        for h in [
+            s.toolbar.new_tab,
+            s.toolbar.back,
+            s.toolbar.forward,
+            s.toolbar.reload,
+            s.toolbar.security,
+            s.toolbar.address,
+            s.toolbar.shield,
+            s.toolbar.agent,
+            s.toolbar.menu,
+        ] {
+            if !h.is_null() {
+                list.push(h);
+            }
+        }
+        if let Some(child) = s
+            .manager
+            .active_tab()
+            .and_then(|id| s.runtime.get(&id))
+            .and_then(|r| r.hwnd)
+            && !child.is_null()
+        {
+            list.push(child);
+        }
+        list
+    });
+    if controls.is_empty() {
+        return;
+    }
+    let focused = unsafe { GetFocus() };
+    let next_idx = match controls.iter().position(|&h| h == focused) {
+        Some(i) if forward => (i + 1) % controls.len(),
+        Some(i) => (i + controls.len() - 1) % controls.len(),
+        None if forward => 0,
+        None => controls.len() - 1,
+    };
+    unsafe {
+        SetFocus(controls[next_idx]);
+    }
+}
+
 fn draw_owner_control(dis: &DRAWITEMSTRUCT) -> bool {
     let ctl_id = dis.CtlID as u16;
     if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
@@ -1961,6 +2030,9 @@ fn draw_owner_toolbar_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
         let border_brush = CreateSolidBrush(border_color);
         FillRect(dis.hDC, &dis.rcItem, bg_brush);
         FrameRect(dis.hDC, &dis.rcItem, border_brush);
+        if (dis.itemState & ODS_FOCUS) != 0 {
+            draw_focus_ring(dis.hDC, &dis.rcItem, pal.border_active);
+        }
 
         let mut label_w = to_wide(&text);
         let mut text_rc = dis.rcItem;
@@ -2040,6 +2112,9 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
         let border_brush = CreateSolidBrush(border_color);
         FillRect(dis.hDC, &dis.rcItem, bg_brush);
         FrameRect(dis.hDC, &dis.rcItem, border_brush);
+        if (dis.itemState & ODS_FOCUS) != 0 {
+            draw_focus_ring(dis.hDC, &dis.rcItem, pal.border_active);
+        }
 
         if is_ai {
             let accent = RECT {
@@ -2213,7 +2288,7 @@ pub fn show_settings_dialog() {
 
     let font = unsafe {
         CreateFontW(
-            -14,
+            crate::theme::scaled_font_height(-14),
             0,
             0,
             0,

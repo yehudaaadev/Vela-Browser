@@ -812,7 +812,12 @@ wrap_life_span_handler! {
             };
             let child_hwnd: HWND = browser
                 .host()
-                .map(|h| h.window_handle().0.cast())
+                .map(|h| {
+                    if crate::theme::detect_screen_reader_active() {
+                        h.set_accessibility_state(cef::State::ENABLED);
+                    }
+                    h.window_handle().0.cast()
+                })
                 .unwrap_or(std::ptr::null_mut());
             tabs::attach_browser(self.tab_id, browser, child_hwnd);
         }

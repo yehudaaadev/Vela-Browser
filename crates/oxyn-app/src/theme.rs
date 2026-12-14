@@ -1,6 +1,22 @@
 use std::ptr;
 
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::{
+    Graphics::Gdi::{
+        COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+        COLOR_WINDOWTEXT, GetSysColor,
+    },
+    System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+    UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SPI_GETSCREENREADER, SystemParametersInfoW},
+};
+
+#[repr(C)]
+struct HighContrastW {
+    cb_size: u32,
+    dw_flags: u32,
+    lpsz_default_scheme: *mut u16,
+}
+
+const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
@@ -67,10 +83,45 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     pub fn for_mode(mode: ThemeMode) -> Self {
+        if detect_high_contrast() {
+            return Self::high_contrast();
+        }
         if mode.is_dark() {
             Self::dark()
         } else {
             Self::light()
+        }
+    }
+
+    /// Reads Windows system colors when High Contrast mode is enabled.
+    pub fn high_contrast() -> Self {
+        let win_bg = unsafe { GetSysColor(COLOR_WINDOW) };
+        let win_fg = unsafe { GetSysColor(COLOR_WINDOWTEXT) };
+        let btn_bg = unsafe { GetSysColor(COLOR_BTNFACE) };
+        let hi_bg = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
+        let hi_fg = unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) };
+        let muted = unsafe { GetSysColor(COLOR_GRAYTEXT) };
+        Self {
+            is_dark: true,
+            bg_chrome: win_bg,
+            bg_toolbar_btn: btn_bg,
+            bg_toolbar_btn_pressed: hi_bg,
+            bg_address: win_bg,
+            bg_tab_inactive: win_bg,
+            bg_tab_active: hi_bg,
+            bg_tab_slept: win_bg,
+            bg_tab_pinned: btn_bg,
+            bg_tab_ai: hi_bg,
+            bg_tab_private: btn_bg,
+            border: win_fg,
+            border_active: hi_bg,
+            text_primary: win_fg,
+            text_muted: muted,
+            accent: hi_bg,
+            success: win_fg,
+            warning: win_fg,
+            danger: hi_bg,
+            text_on_accent: hi_fg,
         }
     }
 
@@ -152,6 +203,73 @@ pub fn detect_system_dark_mode() -> bool {
     }
 }
 
+/// Returns `true` when Windows High Contrast mode is active.
+pub fn detect_high_contrast() -> bool {
+    let mut hc = HighContrastW {
+        cb_size: std::mem::size_of::<HighContrastW>() as u32,
+        dw_flags: 0,
+        lpsz_default_scheme: ptr::null_mut(),
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cb_size,
+            (&mut hc as *mut HighContrastW).cast(),
+            0,
+        )
+    };
+    ok != 0 && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
+}
+
+/// Returns `true` when Windows reports an active screen reader (e.g., Narrator, NVDA).
+pub fn detect_screen_reader_active() -> bool {
+    let mut active: i32 = 0;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            (&mut active as *mut i32).cast(),
+            0,
+        )
+    };
+    ok != 0 && active != 0
+}
+
+/// Reads Windows Settings -> Accessibility -> Text size (`TextScaleFactor`, 100..=225).
+pub fn detect_text_scale_factor() -> u32 {
+    let subkey: Vec<u16> = "Software\\Microsoft\\Accessibility\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "TextScaleFactor\0".encode_utf16().collect();
+    let mut data: u32 = 100;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    if status == 0 {
+        data.clamp(100, 225)
+    } else {
+        100
+    }
+}
+
+pub fn scale_font_height(base_px: i32, scale_pct: u32) -> i32 {
+    let pct = scale_pct.clamp(100, 225) as i32;
+    (base_px * pct) / 100
+}
+
+pub fn scaled_font_height(base_px: i32) -> i32 {
+    scale_font_height(base_px, detect_text_scale_factor())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +282,13 @@ mod tests {
         assert_eq!(ThemeMode::System.as_str(), "system");
         assert_eq!(ThemeMode::Light.as_str(), "light");
         assert_eq!(ThemeMode::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn text_scale_clamps_and_scales_negative_font_heights() {
+        assert_eq!(scale_font_height(-14, 100), -14);
+        assert_eq!(scale_font_height(-14, 150), -21);
+        assert_eq!(scale_font_height(-14, 50), -14);
+        assert_eq!(scale_font_height(-14, 400), -31);
     }
 }
