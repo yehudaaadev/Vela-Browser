@@ -109,6 +109,7 @@ impl Default for BrowserState {
                 search_engine_template: config::DEFAULT_SEARCH_TEMPLATE.to_string(),
                 start_urls: Vec::new(),
                 sleep_timeout_secs: oxyn_tabs::DEFAULT_SLEEP_TIMEOUT_SECS,
+                memory_pressure_sleep_pct: 80,
                 adblock_enabled: true,
                 allowlist: Vec::new(),
                 update_filters: false,
@@ -1090,13 +1091,54 @@ pub fn take_pending_scroll_y(tab_id: TabId) -> Option<u32> {
     with_state_mut(|s| s.runtime.get_mut(&tab_id)?.pending_restore_scroll_y.take())
 }
 
+fn system_memory_load_pct() -> Option<u32> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut st = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        dwMemoryLoad: 0,
+        ullTotalPhys: 0,
+        ullAvailPhys: 0,
+        ullTotalPageFile: 0,
+        ullAvailPageFile: 0,
+        ullTotalVirtual: 0,
+        ullAvailVirtual: 0,
+        ullAvailExtendedVirtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
+    if ok != 0 {
+        Some(st.dwMemoryLoad)
+    } else {
+        None
+    }
+}
+
+const PRESSURE_SLEEP_MIN_IDLE: Duration = Duration::from_secs(30);
+
 pub fn tick_sleep_check() {
     let now = Instant::now();
+    let mem_load = system_memory_load_pct();
     let (to_probe, to_sleep_now) = with_state_mut(|s| {
         if s.closing_window {
             return (Vec::new(), Vec::new());
         }
-        let eligible = s.manager.tabs_eligible_for_sleep(now);
+        let mut eligible = s.manager.tabs_eligible_for_sleep(now);
+        let threshold = s.config.memory_pressure_sleep_pct;
+        if threshold > 0
+            && mem_load.is_some_and(|pct| pct >= threshold)
+            && let Some(oldest) = s
+                .manager
+                .tabs_eligible_for_pressure_sleep(now, PRESSURE_SLEEP_MIN_IDLE)
+                .into_iter()
+                .find(|id| {
+                    !s.runtime
+                        .get(id)
+                        .is_some_and(|r| r.agent_controlled || r.sleeping_in_progress)
+                })
+            && !eligible.contains(&oldest)
+        {
+            eligible.push(oldest);
+        }
+
         let mut to_probe = Vec::new();
         let mut to_sleep_now = Vec::new();
 
@@ -1104,7 +1146,7 @@ pub fn tick_sleep_check() {
             let Some(rt) = s.runtime.get_mut(&id) else {
                 continue;
             };
-            if rt.sleeping_in_progress {
+            if rt.sleeping_in_progress || rt.agent_controlled {
                 continue;
             }
             let Some(browser) = rt.browser.clone() else {
@@ -1133,17 +1175,29 @@ pub fn tick_sleep_check() {
 }
 
 pub fn handle_sleep_probe_result(tab_id: TabId, audible: bool, scroll_y: u32) {
+    let mem_load = system_memory_load_pct();
     let should_sleep = with_state_mut(|s| {
         s.manager.set_audio_playing(tab_id, audible);
         s.manager.set_scroll_y(tab_id, scroll_y);
+        let is_agent = s
+            .runtime
+            .get(&tab_id)
+            .is_some_and(|r| r.agent_controlled);
         if let Some(rt) = s.runtime.get_mut(&tab_id) {
             rt.probe_sent_at = None;
         }
-        !audible
-            && !s.closing_window
+        if audible || s.closing_window || is_agent {
+            return false;
+        }
+        let now = Instant::now();
+        let normal_eligible = s.manager.tabs_eligible_for_sleep(now).contains(&tab_id);
+        let threshold = s.config.memory_pressure_sleep_pct;
+        let pressure_eligible = threshold > 0
+            && mem_load.is_some_and(|pct| pct >= threshold)
             && s.manager
-                .tabs_eligible_for_sleep(Instant::now())
-                .contains(&tab_id)
+                .tabs_eligible_for_pressure_sleep(now, PRESSURE_SLEEP_MIN_IDLE)
+                .contains(&tab_id);
+        normal_eligible || pressure_eligible
     });
 
     if should_sleep {

@@ -218,6 +218,29 @@ impl TabManager {
             .collect()
     }
 
+    /// Under memory pressure, returns awake background tabs idle for at least `min_idle`,
+    /// ordered oldest-inactive first. Preserves all never-sleep rules (active, pinned, audible).
+    pub fn tabs_eligible_for_pressure_sleep(
+        &self,
+        now: Instant,
+        min_idle: Duration,
+    ) -> Vec<TabId> {
+        let mut candidates: Vec<(Instant, TabId)> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.sleep_state == TabSleepState::Awake
+                    && self.active_tab != Some(t.id)
+                    && !t.pinned
+                    && !t.is_audible
+                    && now.saturating_duration_since(t.last_active) >= min_idle
+            })
+            .map(|t| (t.last_active, t.id))
+            .collect();
+        candidates.sort_by_key(|(last_active, _)| *last_active);
+        candidates.into_iter().map(|(_, id)| id).collect()
+    }
+
     /// Transitions an eligible tab to `Slept`, saving its latest `scroll_y`.
     pub fn mark_slept(&mut self, id: TabId, scroll_y: u32) -> bool {
         if self.active_tab == Some(id) {
@@ -311,5 +334,27 @@ mod tests {
         let _t1 = mgr.open_tab("https://a.example".into(), "A".into(), t0);
         let _t2 = mgr.open_tab("https://b.example".into(), "B".into(), t0);
         assert!(mgr.tabs_eligible_for_sleep(t0 + Duration::from_secs(9999)).is_empty());
+    }
+
+    #[test]
+    fn pressure_sleep_orders_oldest_first_and_preserves_never_sleep_rules() {
+        let t0 = Instant::now();
+        let mut mgr = TabManager::new(Duration::from_secs(600));
+        let oldest = mgr.open_tab("https://a.example".into(), "A".into(), t0);
+        let pinned = mgr.open_tab("https://p.example".into(), "P".into(), t0 + Duration::from_secs(5));
+        mgr.toggle_pin(pinned);
+        let audible = mgr.open_tab("https://m.example".into(), "M".into(), t0 + Duration::from_secs(10));
+        mgr.set_audio_playing(audible, true);
+        let newer = mgr.open_tab("https://b.example".into(), "B".into(), t0 + Duration::from_secs(20));
+        let active = mgr.open_tab("https://c.example".into(), "C".into(), t0 + Duration::from_secs(40));
+        assert_eq!(mgr.active_tab(), Some(active));
+
+        // Even before the 600s idle timeout, pressure sleep picks oldest non-protected tabs
+        // idle for at least 30s (newer was deactivated when active opened at t0+40s).
+        let eligible = mgr.tabs_eligible_for_pressure_sleep(
+            t0 + Duration::from_secs(75),
+            Duration::from_secs(30),
+        );
+        assert_eq!(eligible, vec![oldest, newer]);
     }
 }

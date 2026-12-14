@@ -17,6 +17,9 @@ pub struct AppConfig {
     pub search_engine_template: String,
     pub start_urls: Vec<String>,
     pub sleep_timeout_secs: u64,
+    /// System RAM load % at which Oxyn proactively sleeps the oldest idle background tab.
+    /// `0` disables memory-pressure sleeping.
+    pub memory_pressure_sleep_pct: u32,
     pub adblock_enabled: bool,
     pub allowlist: Vec<String>,
     pub update_filters: bool,
@@ -46,6 +49,9 @@ pub struct AppConfig {
 pub struct PersistedConfig {
     pub search_engine: String,
     pub sleep_timeout_secs: u64,
+    /// System RAM load % at which Oxyn proactively sleeps the oldest idle background tab.
+    /// `0` disables memory-pressure sleeping.
+    pub memory_pressure_sleep_pct: u32,
     pub adblock_enabled: bool,
     pub allowlist: Vec<String>,
     pub agent_enabled: bool,
@@ -69,6 +75,7 @@ impl Default for PersistedConfig {
         Self {
             search_engine: DEFAULT_SEARCH_TEMPLATE.to_string(),
             sleep_timeout_secs: DEFAULT_SLEEP_TIMEOUT_SECS,
+            memory_pressure_sleep_pct: 80,
             adblock_enabled: true,
             allowlist: Vec::new(),
             agent_enabled: false,
@@ -105,6 +112,7 @@ impl AppConfig {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(persisted.search_engine);
         let mut sleep_timeout_secs = persisted.sleep_timeout_secs;
+        let memory_pressure_sleep_pct = persisted.memory_pressure_sleep_pct;
         let mut adblock_enabled = persisted.adblock_enabled;
         let allowlist = persisted.allowlist;
         let mut agent_enabled = persisted.agent_enabled;
@@ -203,6 +211,7 @@ impl AppConfig {
             search_engine_template,
             start_urls,
             sleep_timeout_secs,
+            memory_pressure_sleep_pct,
             adblock_enabled,
             allowlist,
             update_filters,
@@ -231,6 +240,7 @@ impl AppConfig {
         PersistedConfig {
             search_engine: self.search_engine_template.clone(),
             sleep_timeout_secs: self.sleep_timeout_secs,
+            memory_pressure_sleep_pct: self.memory_pressure_sleep_pct,
             adblock_enabled: self.adblock_enabled,
             allowlist: self.allowlist.clone(),
             agent_enabled: self.agent_enabled,
@@ -371,6 +381,11 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.sleep_timeout_secs = n;
                 }
             }
+            "memory_pressure_sleep_pct" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    cfg.memory_pressure_sleep_pct = n.min(99);
+                }
+            }
             "adblock_enabled" => {
                 if let Ok(b) = val.parse::<bool>() {
                     cfg.adblock_enabled = b;
@@ -462,6 +477,7 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         "# Oxyn browser configuration\n\
          search_engine = \"{}\"\n\
          sleep_timeout_secs = {}\n\
+         memory_pressure_sleep_pct = {}\n\
          adblock_enabled = {}\n\
          allowlist = [{}]\n\
          agent_enabled = {}\n\
@@ -480,6 +496,7 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          clear_on_exit = {}\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
+        cfg.memory_pressure_sleep_pct,
         cfg.adblock_enabled,
         format_toml_array(&cfg.allowlist),
         cfg.agent_enabled,
@@ -758,6 +775,7 @@ mod tests {
         let cfg = PersistedConfig {
             search_engine: "https://kagi.com/search?q={query}".to_string(),
             sleep_timeout_secs: 180,
+            memory_pressure_sleep_pct: 75,
             adblock_enabled: false,
             allowlist: vec!["example.com".to_string()],
             agent_enabled: true,
