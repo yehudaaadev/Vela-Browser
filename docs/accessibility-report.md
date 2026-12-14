@@ -20,5 +20,5 @@
 ## Verification Status
 
 - **Unit tests**: `theme::tests::text_scale_clamps_and_scales_negative_font_heights` and `theme_mode_roundtrip` pass.
-- **Automated UIA tree inspection (`scripts/check-uia.ps1`)**: Script included and ready to run against `target\release\bundle\oxyn-app.exe`.
-- **Manual Narrator listen-through**: **Not verified** (requires interactive human listening session on Windows Narrator). Known limitation: owner-drawn tab strip buttons announce as Win32 `Button` controls rather than a bespoke `Tab` / `TabItem` `IRawElementProviderSimple` pattern; basic focus, activation, and label announcement work via native Win32 `BUTTON` UIA.
+- **Automated UIA tree inspection (`scripts/check-uia.ps1`)**: Executed on `2026-12-14` against `target\release\bundle\oxyn-app.exe` (`0.3.0-beta.1`). Observed top-level `ControlType.Window` (`New Tab - Oxyn - Oxyn`) with 12 direct UIA child controls (`<`, `>`, `R`, `Oxyn`, `+`, `Blk: 0`, `AI:OFF`, `Menu`, `oxyn://newtab/`, `[New Tab - Oxyn]`, `x`). Note: in UIA `TreeScope::Children`, owner-drawn Win32 buttons reported `ControlType.Pane` with `IsKeyboardFocusable=False` even though `WS_TABSTOP` and `F6` focus cycling are active in Win32 — a dedicated `IRawElementProviderSimple` provider is tracked on the post-beta roadmap (`ROADMAP.md`).
+- **Manual Narrator listen-through**: **Not verified** (requires interactive human listening session on Windows Narrator).

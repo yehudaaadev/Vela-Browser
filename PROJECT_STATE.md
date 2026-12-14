@@ -1,23 +1,19 @@
-# Oxyn Project State (Stage 4 Complete)
+# Oxyn Project State (Stage 5 Beta Ready — 0.3.0-beta.1)
 
-Updated: 2026-12-10
+Updated: 2026-12-14
 
 ## Completed & Committed on `master`
 
-- **Part 3 UI Foundation**: Owner-drawn Win32 top chrome (tab strip, security indicator `HTTPS`/`HTTP`/`Oxyn`, compact menu, always-visible AI status + `Kill AI`, Windows Light/Dark theme) + trusted `oxyn://` `SchemeHandlerFactory` (`crates/oxyn-app/src/theme.rs`, `crates/oxyn-app/src/scheme.rs`, `crates/oxyn-app/src/window.rs`).
-- **`crates/oxyn-core`**: Bookmarks, History, Permissions, Privacy (`CookiePolicy`, `HttpsFirstPolicy`), Downloads, Session Restore (`crates/oxyn-core/src/`).
-- **Part 1 Core Browsing**: Bookmarks (`Ctrl+D` + HTML import + `oxyn://bookmarks`), History (search + range clear + disable toggle + `oxyn://history`), Downloads manager (`oxyn://downloads`), Find in page (`Ctrl+F` + `ImplFindHandler`), Session restore (`on`/`off`/`ask`), Shortcuts (`Ctrl+Tab`, `Ctrl+1..9`, `Ctrl+Shift+T`, zoom, `F11`), Permission prompts (`ImplPermissionHandler`), Context menu (`ImplContextMenuHandler` + `developer_mode` DevTools), CEF password manager disabled.
-- **Part 2 Privacy**: Third-party cookie blocking (`OxynCookieAccessFilter`), HTTPS-first upgrade + `oxyn://https-warning`, cross-origin referrer trimming + `X-Client-Data` strip, Clear browsing data / Clear on exit, isolated Private Window (`--private-window` / `Ctrl+Shift+N`, agent disabled), CEF telemetry switches, `scripts/audit-network.ps1`, `docs/privacy.md` (with observed 12s cold-profile audit output).
-- **Part 4 Agent API**: `crates/oxyn-mcp-stdio` (`oxyn-mcp-stdio.exe`, `tokio` `io-std` + `io-util`), `tabs.wait_for_load`, updated `docs/agent-api.md`.
-- **Part 5 Packaging, Security & Repo Hygiene**:
-  - Workspace version bumped to `0.2.0`; `url` updated to `=2.5.9` (fixes `RUSTSEC-2026-0592`).
-  - `crates/oxyn-app/src/lib.rs`: Pass `OxynApp` to `execute_process` so CEF subprocesses (`NetworkService`, renderer) register the custom `oxyn://` scheme cleanly without Mojo `NetworkContext` deserialization errors.
-  - `crates/oxyn-app/src/scheme.rs` & `lib.rs`: `BUNDLED_CHROMIUM_RELEASE_DATE` (`2026-12-01`) + >90-day staleness warning in `oxyn://about` and startup stderr.
-  - `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `README.md`, `THIRD_PARTY_NOTICES.md`, `deny.toml`, `.github/workflows/{ci,release}.yml`, `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, `installer/oxyn.iss`, `scripts/bump-cef.ps1`, `docs/{updating-cef,auto-update-design,code-signing,qa-checklist}.md`.
+- **Stages 1–4 (`0.2.0`)**: Native Win32 + CEF Alloy browser shell, Brave `adblock-rust` (EasyList/EasyPrivacy + tracking param stripping + cosmetic CSS), sleeping tabs, owner-drawn Light/Dark chrome, `oxyn://` internal pages, `oxyn-core` stores, privacy defaults (3P cookie blocking, HTTPS-first, referrer trimming, Private Window), `oxyn-agent` MCP server + `oxyn-mcp-stdio`.
+- **Stage 5 Part 1 (Stability)**: Atomic writes + corrupted-config resilience, `--safe-mode`, per-tab renderer crash isolation (`oxyn://crash`), local-only crash reports (`%LOCALAPPDATA%\Oxyn\crashes\`) + "Open Crash Folder", `scripts/soak-test.ps1`.
+- **Stage 5 Part 2 (Security)**: `docs/threat-model.md`, POST-only `oxyn://api/*` + CSP/origin hardening, download name & session-restore URL sanitization, hard agent isolation from `oxyn://` and private windows, clippy-clean CI + `cargo-audit` + `crates/oxyn-fuzz`, adversarial agent test suite, `docs/security-review.md`.
+- **Stage 5 Part 3 (Updates & Age Warning)**: Manual-only GitHub Releases update checker (`crates/oxyn-app/src/update.rs`, disabled unless `UPDATE_REPO` is set) + `docs/update-check.md`, SHA-256 verification guide (`docs/auto-update-design.md`), visible dismissible Chromium-age warning banner in chrome (`crates/oxyn-app/src/window.rs`).
+- **Stage 5 Part 4 (Performance)**: Async adblock engine init off startup critical path (`pre_cef_init=10ms`, `adblock_ready_at=43ms`, `cef_initialized=425ms` in sandboxed release), `OXYN_PROFILE_STARTUP=1`, per-host cosmetic CSS cache + off-UI-thread filter list updates, memory-pressure-aware sleeping (`GlobalMemoryStatusEx`, configurable `memory_pressure_sleep_pct`), updated `README.md` Performance section.
+- **Stage 5 Part 5 (Polish & Accessibility)**: `ODS_FOCUS` focus rings + `F6` / `Shift+F6` chrome focus cycling, screen-reader `set_accessibility_state(ENABLED)` + `scripts/check-uia.ps1` + `docs/accessibility-report.md`, Windows High Contrast & `TextScaleFactor` support, first-run `oxyn://welcome` with neutral search-engine choice, EN/ID string externalization (`crates/oxyn-app/src/i18n.rs`).
+- **Stage 5 Part 6 (Agent UX)**: Scoped task sessions (`crates/oxyn-agent/src/task.rs`: `task.start`, `task.status`, `task.end`), per-task domain allowlist, loop protection, action previews, UI Pause/Resume/Stop in chrome menu, `page.get_text` + `page.find` (AX tree only, zero arbitrary JS), `docs/agent-quickstart.md`.
+- **Stage 5 Part 7 (Beta Release Prep)**: `README.md` honesty pass, `CHANGELOG.md`, `docs/known-issues.md`, `ROADMAP.md`, `docs/release-checklist.md`, workspace bumped to `0.3.0-beta.1`, local sandboxed beta bundle + `oxyn-mcp-stdio.exe` + `dist/oxyn-0.3.0-beta.1-windows-x64-portable.zip` + `dist/SHA256SUMS.txt`.
 
-## Verification Status
+## Pending / Human-Action Items
 
-- `cargo build --workspace` & `cargo test --workspace`: **PASS** (all workspace unit tests passed).
-- `cargo deny check`: **PASS** (`advisories ok, bans ok, licenses ok, sources ok`).
-- `scripts/verify-agent.ps1`: **17/17 PASS** (Token, DNS rebinding/Origin/Auth, MCP initialize, Deny/Allow once/Always allow dialogs, Prompt-injection framing, `page.type` normal & password Deny/Allow, `page.scroll`, `page.screenshot` off/on, `page.click`, Token no-leak, `tabs.wait_for_load`, `oxyn-mcp-stdio bridge`).
-- `scripts/audit-network.ps1` (12s on `oxyn://newtab`): Executed and observed connections honestly documented in `docs/privacy.md`.
+- **Git tag & publish**: Not tagged or pushed yet — awaiting maintainer go-ahead (`git tag -a v0.3.0-beta.1 -m "Oxyn 0.3.0-beta.1"`).
+- **Manual human checks**: Full 2-hour unattended soak run (`scripts/soak-test.ps1`) and human Windows Narrator listen-through.
