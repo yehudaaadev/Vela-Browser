@@ -1,15 +1,20 @@
 # Oxyn Browser
 
-> **Status: experimental / pre-release** (`0.2.0`). Oxyn is under active development on Windows (`x86_64`).
+> **Status: beta (`0.3.0-beta.1`)** — Windows `x86_64` only, unsigned local builds. See [docs/known-issues.md](docs/known-issues.md) for current limitations and unverified items before daily-driving.
 
-Oxyn is a fast, ad-free, privacy-focused, agent-ready desktop web browser written in Rust on top of
+Oxyn is an ad-free, memory-efficient, privacy-focused, agent-ready desktop web browser written in Rust on top of
 the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-apps/cef-rs).
 
-## Screenshots
+## Documentation
 
-*(Screenshots placeholder: add captures of Light/Dark owner-drawn chrome, `oxyn://newtab`, `oxyn://bookmarks`, and `[AI]` tab confirmation dialogs before tagged beta.)*
+- [docs/agent-quickstart.md](docs/agent-quickstart.md) & [docs/agent-api.md](docs/agent-api.md) — MCP setup for Claude Code, Cursor, and generic clients
+- [docs/privacy.md](docs/privacy.md) — privacy defaults and cold-profile network audit
+- [docs/threat-model.md](docs/threat-model.md) & [docs/security-review.md](docs/security-review.md) — threat model, adversarial testing, and security audit
+- [docs/update-check.md](docs/update-check.md) & [docs/auto-update-design.md](docs/auto-update-design.md) — manual update checker & SHA-256 verification
+- [docs/accessibility-report.md](docs/accessibility-report.md) — keyboard focus, UIA, High Contrast, and Narrator limitations
+- [docs/known-issues.md](docs/known-issues.md), [ROADMAP.md](ROADMAP.md), and [docs/release-checklist.md](docs/release-checklist.md)
 
-Stage 4 adds daily-driver browsing features (bookmarks + HTML import, local history, downloads manager, Find in page, session restore, keyboard shortcuts, site permissions, context menu), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), an owner-drawn Light/Dark Win32 UI + `oxyn://` internal pages, `oxyn-mcp-stdio`, `tabs.wait_for_load`, and Windows release packaging. See [docs/privacy.md](docs/privacy.md), [docs/agent-api.md](docs/agent-api.md), and [docs/updating-cef.md](docs/updating-cef.md).
+Stage 4–5 adds daily-driver browsing (bookmarks + HTML import, local history, downloads manager, Find in page, session restore, shortcuts, permissions, context menu), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), stability & security hardening (atomic writes, `--safe-mode`, per-tab renderer crash isolation, local crash reports, hard agent isolation from `oxyn://` and private windows, clippy-clean CI + `cargo-audit` + parser fuzzing), performance work (async adblock init, per-host cosmetic CSS cache, memory-pressure-aware sleeping), accessibility & polish (`F6` focus cycling, `ODS_FOCUS` focus rings, Windows High Contrast & text scaling, first-run welcome with neutral search choice, EN/ID string externalization), and agent task sessions (`task.start`/`task.status`/`task.end`, scoped domains, loop protection, Pause/Stop, `page.get_text` + `page.find`).
 
 ## Current Features (Stages 1–3)
 
