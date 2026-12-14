@@ -210,23 +210,23 @@ IGN, TechCrunch, The Verge, Wikipedia, GitHub `cef-rs`, Hacker News) across Oxyn
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\measure-memory.ps1
 ```
 
-Measured on `2026-12-09` with `target\release\bundle\oxyn-app.exe` (Windows CEF sandbox ACTIVE):
+Measured on `2026-12-14` with `target\release\bundle\oxyn-app.exe` (`0.3.0-beta.1`, Windows CEF sandbox ACTIVE):
 - **Machine**: Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz, 15.8 GB RAM, Windows 11 Pro (10.0.26300)
 - **Method**: Same 10 URLs launched into fresh isolated profiles (`--user-data-dir` / `OXYN_USER_DATA_DIR`), measured 20s after launch; Oxyn scenario (c) uses `--sleep-timeout=30` and is measured again +25s later after 9 idle background tabs sleep. Process tree memory is summed across all browser/renderer/GPU/utility processes belonging to each isolated profile (`PrivateMemorySize64` and `WorkingSet64`).
-- **Adblock engine startup (release)**: `114 ms` cold compile -> `10 ms` warm cached load from `engine-cache.dat`.
+- **Adblock engine startup (release)**: `114 ms` cold compile -> `21 ms` warm cached load inside `oxyn-adblock-init` (overlapping `cef::initialize`).
 
 | Browser / Scenario (10 tabs) | Processes | Total Private Memory | Total Working Set |
 | --- | ---: | ---: | ---: |
-| Oxyn (a) awake, adblock OFF | 87 | 4,220.7 MB | 6,919.1 MB |
-| Google Chrome (fresh profile, no extensions) | 66 | 2,747.1 MB | 4,857.3 MB |
-| Oxyn (b) awake, adblock ON | 17 | 1,691.5 MB | 2,459.3 MB |
-| Oxyn (c) adblock ON + sleeping tabs (9 slept) | 8 | 497.1 MB | 861.1 MB |
+| Google Chrome (fresh profile, no extensions) | 71 | 2,946.9 MB | 5,215.2 MB |
+| Oxyn (a) awake, adblock OFF | 48 | 2,245.2 MB | 3,860.4 MB |
+| Oxyn (b) awake, adblock ON | 16 | 1,180.1 MB | 1,870.3 MB |
+| Oxyn (c) adblock ON + sleeping tabs (9 slept) | 6 | 289.7 MB | 519.8 MB |
 
 Notes on honesty and caveats:
 - Brave was not installed on the test machine and was skipped (`measure-memory.ps1` benchmarks Brave automatically when installed).
-- With adblock OFF, Oxyn uses more RAM than stock Chrome (`4,220.7 MB` vs `2,747.1 MB`) because stock Chrome applies built-in process-sharing and background throttling heuristics that unconfigured CEF does not.
+- Live news/ad-heavy sites vary over time, by region, and by bot/consent walls (in an earlier `2026-12-09` run, adblock-OFF Oxyn exceeded Chrome due to ad-iframe process explosion); repeat runs will fluctuate.
 - `WorkingSet64` double-counts shared pages such as `libcef.dll`; **Total Private Memory** (`PrivateMemorySize64`) is the more accurate indicator of unshared RAM consumption.
-- Ad-heavy sites vary over time and by region; ad blocking accounts for the largest drop because blocked third-party ad/tracker iframes never spawn extra site-isolated renderer processes, and sleeping idle tabs frees the remaining background renderers.
+- Ad blocking accounts for the largest awake drop because blocked third-party ad/tracker iframes never spawn extra site-isolated renderer processes, and sleeping idle tabs frees the remaining background renderers.
 
 ## License and Attribution
 
