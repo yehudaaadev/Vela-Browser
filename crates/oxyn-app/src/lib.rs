@@ -122,29 +122,51 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         );
     }
 
+    let startup_t0 = std::time::Instant::now();
+    let profile_startup = std::env::var("OXYN_PROFILE_STARTUP")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
     let filters_dir = config::filters_dir();
-    let custom_filters = if cfg.safe_mode {
+    let safe_mode = cfg.safe_mode;
+    if safe_mode {
         eprintln!("[oxyn] SAFE MODE: persisted settings ignored, bundled filter lists only, agent server disabled.");
-        None
-    } else {
-        Some(filters_dir.as_path())
-    };
-    let (mut adblock_engine, ab_stats) = oxyn_adblock::AdblockEngine::from_bundled_and_override_cached(
-        custom_filters,
-        Some(&filters_dir),
-    );
-    eprintln!(
-        "[oxyn] Adblock engine loaded in {} ms ({})",
-        ab_stats.elapsed_ms,
-        if ab_stats.from_cache {
-            "cached"
-        } else {
-            "compiled"
-        }
-    );
-    adblock_engine.set_enabled(cfg.adblock_enabled);
-    adblock_engine.set_allowlist(cfg.allowlist.iter().cloned());
-    cef_app::init_adblock(adblock_engine);
+    }
+    let ab_enabled = cfg.adblock_enabled;
+    let ab_allowlist = cfg.allowlist.clone();
+    std::thread::Builder::new()
+        .name("oxyn-adblock-init".to_string())
+        .spawn(move || {
+            let custom_filters = if safe_mode {
+                None
+            } else {
+                Some(filters_dir.as_path())
+            };
+            let (mut adblock_engine, ab_stats) =
+                oxyn_adblock::AdblockEngine::from_bundled_and_override_cached(
+                    custom_filters,
+                    Some(&filters_dir),
+                );
+            eprintln!(
+                "[oxyn] Adblock engine loaded in {} ms ({})",
+                ab_stats.elapsed_ms,
+                if ab_stats.from_cache {
+                    "cached"
+                } else {
+                    "compiled"
+                }
+            );
+            adblock_engine.set_enabled(ab_enabled);
+            adblock_engine.set_allowlist(ab_allowlist.iter().cloned());
+            cef_app::init_adblock(adblock_engine);
+            if profile_startup {
+                eprintln!(
+                    "[oxyn][profile] adblock_ready_at={}ms",
+                    startup_t0.elapsed().as_millis()
+                );
+            }
+        })
+        .ok();
     cef_app::init_cookie_policy(cfg.block_third_party_cookies, cfg.cookie_exceptions.clone());
 
     let mut cfg = cfg;
@@ -157,6 +179,12 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
 
     tabs::set_sandbox_active(sandbox_active);
     tabs::init_config(cfg);
+    if profile_startup {
+        eprintln!(
+            "[oxyn][profile] pre_cef_init={}ms",
+            startup_t0.elapsed().as_millis()
+        );
+    }
 
     let user_data_dir = config::user_data_dir();
     let root_cache_path = if is_private {
@@ -184,6 +212,12 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         crash::record_event("cef_init_failed", "", "cef::initialize did not return success");
         crash::end_session();
         return Err("Failed to initialize CEF".to_string());
+    }
+    if profile_startup {
+        eprintln!(
+            "[oxyn][profile] cef_initialized={}ms",
+            startup_t0.elapsed().as_millis()
+        );
     }
 
     run_message_loop();

@@ -5,10 +5,11 @@
 //! stripping, and manual (user-triggered) filter list updates.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
     time::Instant,
 };
 
@@ -94,10 +95,13 @@ pub struct FilterUpdateReport {
     pub easyprivacy_bytes: u64,
 }
 
+const COSMETIC_CSS_CACHE_CAP: usize = 256;
+
 pub struct AdblockEngine {
     engine: Engine,
     enabled: bool,
     allowlist: HashSet<String>,
+    cosmetic_cache: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl AdblockEngine {
@@ -112,6 +116,7 @@ impl AdblockEngine {
             engine,
             enabled: true,
             allowlist: HashSet::new(),
+            cosmetic_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -157,6 +162,7 @@ impl AdblockEngine {
                             engine,
                             enabled: true,
                             allowlist: HashSet::new(),
+                            cosmetic_cache: Mutex::new(HashMap::new()),
                         },
                         EngineLoadStats {
                             elapsed_ms: start.elapsed().as_millis(),
@@ -204,10 +210,17 @@ impl AdblockEngine {
         if !(lower.starts_with("http://") || lower.starts_with("https://")) {
             return None;
         }
-        if let Some(host) = extract_host(page_url)
-            && self.is_allowlisted(&host)
+        let host = extract_host(page_url);
+        if let Some(ref h) = host
+            && self.is_allowlisted(h)
         {
             return None;
+        }
+        if let Some(ref h) = host
+            && let Ok(cache) = self.cosmetic_cache.lock()
+            && let Some(cached) = cache.get(h)
+        {
+            return cached.clone();
         }
 
         let resources = self.engine.url_cosmetic_resources(page_url);
@@ -224,22 +237,45 @@ impl AdblockEngine {
             }
         }
 
-        if selectors.is_empty() {
-            return None;
-        }
+        let result = if selectors.is_empty() {
+            None
+        } else {
+            let mut sorted: Vec<String> = selectors
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            sorted.sort();
+            if sorted.is_empty() {
+                None
+            } else {
+                let mut css = String::new();
+                for chunk in sorted.chunks(128) {
+                    css.push_str(&chunk.join(","));
+                    css.push_str("{display:none !important;}\n");
+                }
+                Some(css)
+            }
+        };
 
-        let mut sorted: Vec<String> = selectors.into_iter().filter(|s| !s.trim().is_empty()).collect();
-        sorted.sort();
-        if sorted.is_empty() {
-            return None;
+        if let Some(h) = host
+            && let Ok(mut cache) = self.cosmetic_cache.lock()
+        {
+            if cache.len() >= COSMETIC_CSS_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(h, result.clone());
         }
+        result
+    }
 
-        let mut css = String::new();
-        for chunk in sorted.chunks(128) {
-            css.push_str(&chunk.join(","));
-            css.push_str("{display:none !important;}\n");
+    pub fn cosmetic_cache_len(&self) -> usize {
+        self.cosmetic_cache.lock().map(|c| c.len()).unwrap_or(0)
+    }
+
+    fn clear_cosmetic_cache(&self) {
+        if let Ok(mut cache) = self.cosmetic_cache.lock() {
+            cache.clear();
         }
-        Some(css)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -248,6 +284,7 @@ impl AdblockEngine {
 
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+        self.clear_cosmetic_cache();
     }
 
     pub fn set_allowlist<I, S>(&mut self, hosts: I)
@@ -262,6 +299,7 @@ impl AdblockEngine {
                 self.allowlist.insert(normalized);
             }
         }
+        self.clear_cosmetic_cache();
     }
 
     pub fn allowlisted_hosts(&self) -> Vec<String> {
@@ -284,12 +322,14 @@ impl AdblockEngine {
         if normalized.is_empty() {
             return false;
         }
-        if self.allowlist.remove(&normalized) {
+        let now_allowed = if self.allowlist.remove(&normalized) {
             false
         } else {
             self.allowlist.insert(normalized);
             true
-        }
+        };
+        self.clear_cosmetic_cache();
+        now_allowed
     }
 
     /// Evaluates whether `request_url` initiated by `source_url` should be blocked.
@@ -693,5 +733,21 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cosmetic_css_cache_hits_and_invalidates_on_allowlist_change() {
+        let mut engine = AdblockEngine::from_filter_lists(&["example.com##.promo-banner"]);
+        assert_eq!(engine.cosmetic_cache_len(), 0);
+        let first = engine.cosmetic_css_for_url("https://example.com/article");
+        assert!(first.as_deref().is_some_and(|c| c.contains(".promo-banner")));
+        assert_eq!(engine.cosmetic_cache_len(), 1);
+        let second = engine.cosmetic_css_for_url("https://example.com/other");
+        assert_eq!(first, second);
+        assert_eq!(engine.cosmetic_cache_len(), 1);
+
+        engine.toggle_allowlist("example.com");
+        assert_eq!(engine.cosmetic_cache_len(), 0);
+        assert!(engine.cosmetic_css_for_url("https://example.com/article").is_none());
     }
 }

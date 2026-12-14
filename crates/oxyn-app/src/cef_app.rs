@@ -17,7 +17,46 @@ static ADBLOCK: OnceLock<Arc<RwLock<AdblockEngine>>> = OnceLock::new();
 static COOKIE_POLICY: OnceLock<Arc<RwLock<oxyn_core::privacy::CookiePolicy>>> = OnceLock::new();
 
 pub fn init_adblock(engine: AdblockEngine) {
-    let _ = ADBLOCK.set(Arc::new(RwLock::new(engine)));
+    if let Some(lock) = ADBLOCK.get() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = engine;
+        }
+    } else {
+        let _ = ADBLOCK.set(Arc::new(RwLock::new(engine)));
+    }
+}
+
+/// Downloads updated filter lists and swaps the compiled engine on a background thread
+/// so the UI and CEF network threads never block.
+pub fn spawn_adblock_update(filters_dir: std::path::PathBuf) {
+    std::thread::Builder::new()
+        .name("oxyn-adblock-update".to_string())
+        .spawn(move || {
+            match oxyn_adblock::update_filter_lists(&filters_dir) {
+                Ok(report) => {
+                    let (mut fresh, _) =
+                        AdblockEngine::from_bundled_and_override_cached(
+                            Some(&filters_dir),
+                            Some(&filters_dir),
+                        );
+                    if let Some(lock) = ADBLOCK.get()
+                        && let Ok(current) = lock.read()
+                    {
+                        fresh.set_enabled(current.is_enabled());
+                        fresh.set_allowlist(current.allowlisted_hosts());
+                    }
+                    init_adblock(fresh);
+                    eprintln!(
+                        "[oxyn] Filter lists updated in background (EasyList {} B, EasyPrivacy {} B).",
+                        report.easylist_bytes, report.easyprivacy_bytes
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[oxyn] Background filter list update failed: {err}");
+                }
+            }
+        })
+        .ok();
 }
 
 pub fn init_cookie_policy(block_third_party: bool, exceptions: Vec<String>) {
