@@ -26,6 +26,30 @@ pub fn chromium_age_days() -> Option<u64> {
     Some((now_days - rel_days).max(0) as u64)
 }
 
+pub fn chromium_stale_warning_for_days(days: u64, threshold: u64) -> Option<String> {
+    if days > threshold {
+        Some(format!(
+            "Security warning: bundled Chromium is {days} days old (>{threshold}d). Update CEF."
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn chromium_stale_warning() -> Option<String> {
+    if std::env::var("OXYN_FORCE_STALE_BANNER")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        let days = chromium_age_days().unwrap_or(DEFAULT_CHROMIUM_STALE_DAYS + 1);
+        return Some(format!(
+            "Security warning: bundled Chromium is {days} days old (>{DEFAULT_CHROMIUM_STALE_DAYS}d). Update CEF."
+        ));
+    }
+    chromium_age_days()
+        .and_then(|days| chromium_stale_warning_for_days(days, DEFAULT_CHROMIUM_STALE_DAYS))
+}
+
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - if m <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -871,5 +895,14 @@ mod tests {
         let js = render_https_warning_html(false, "javascript:alert(1)", "x");
         assert!(!js.contains("id=\"oxyn-proceed\""));
         assert!(!js.contains("data-url"));
+    }
+
+    #[test]
+    fn chromium_stale_warning_triggers_only_above_threshold() {
+        assert!(chromium_stale_warning_for_days(0, 90).is_none());
+        assert!(chromium_stale_warning_for_days(90, 90).is_none());
+        let msg = chromium_stale_warning_for_days(91, 90).expect("91 > 90 should warn");
+        assert!(msg.contains("91 days old"));
+        assert!(msg.contains(">90d"));
     }
 }

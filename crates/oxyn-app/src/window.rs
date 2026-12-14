@@ -96,12 +96,20 @@ const ID_FIND_PREV: u16 = 1202;
 const ID_FIND_NEXT: u16 = 1203;
 const ID_FIND_CLOSE: u16 = 1204;
 
+const ID_STALE_ABOUT: u16 = 1210;
+const ID_STALE_DISMISS: u16 = 1211;
+const STALE_BANNER_HEIGHT: i32 = 28;
+
 thread_local! {
     static FIND_BAR_OPEN: Cell<bool> = const { Cell::new(false) };
     static FIND_BAR_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static FIND_PREV_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static FIND_NEXT_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static FIND_CLOSE_HWND: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static STALE_BANNER_DISMISSED: Cell<bool> = const { Cell::new(false) };
+    static STALE_BANNER_LABEL: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static STALE_BANNER_ABOUT: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
+    static STALE_BANNER_DISMISS: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static FULLSCREEN: Cell<bool> = const { Cell::new(false) };
     static SAVED_WINDOW_RECT: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 1280, bottom: 820 }) };
 }
@@ -1030,13 +1038,57 @@ fn layout_chrome_and_browser() {
             }
             x += w + gap;
         }
+        let stale_visible = !STALE_BANNER_DISMISSED.with(|c| c.get())
+            && crate::scheme::chromium_stale_warning().is_some();
+        let stale_h = if stale_visible { STALE_BANNER_HEIGHT } else { 0 };
+        let s_label = STALE_BANNER_LABEL.with(|c| c.get());
+        let s_about = STALE_BANNER_ABOUT.with(|c| c.get());
+        let s_dismiss = STALE_BANNER_DISMISS.with(|c| c.get());
+        if stale_visible {
+            let sy = CHROME_HEIGHT + 2;
+            let dismiss_w = 28;
+            let about_w = 72;
+            let label_w = (width - dismiss_w - about_w - 24).max(120);
+            if !s_label.is_null() {
+                MoveWindow(s_label, 8, sy + 2, label_w, STALE_BANNER_HEIGHT - 6, 1);
+                ShowWindow(s_label, SW_SHOW);
+            }
+            if !s_about.is_null() {
+                MoveWindow(
+                    s_about,
+                    width - dismiss_w - about_w - 12,
+                    sy,
+                    about_w,
+                    STALE_BANNER_HEIGHT - 4,
+                    1,
+                );
+                ShowWindow(s_about, SW_SHOW);
+            }
+            if !s_dismiss.is_null() {
+                MoveWindow(
+                    s_dismiss,
+                    width - dismiss_w - 8,
+                    sy,
+                    dismiss_w,
+                    STALE_BANNER_HEIGHT - 4,
+                    1,
+                );
+                ShowWindow(s_dismiss, SW_SHOW);
+            }
+        } else {
+            for h in [s_label, s_about, s_dismiss] {
+                if !h.is_null() {
+                    ShowWindow(h, SW_HIDE);
+                }
+            }
+        }
         if let Some(child) = active_child
             && !child.is_null()
         {
             let find_open = FIND_BAR_OPEN.with(|c| c.get());
             let find_h = if find_open { 32 } else { 0 };
             if find_open {
-                let fy = CHROME_HEIGHT + 2;
+                let fy = CHROME_HEIGHT + stale_h + 2;
                 let f_edit = FIND_BAR_HWND.with(|c| c.get());
                 let f_prev = FIND_PREV_HWND.with(|c| c.get());
                 let f_next = FIND_NEXT_HWND.with(|c| c.get());
@@ -1066,12 +1118,13 @@ fn layout_chrome_and_browser() {
                     }
                 }
             }
+            let top_offset = CHROME_HEIGHT + stale_h + find_h;
             MoveWindow(
                 child,
                 0,
-                CHROME_HEIGHT + find_h,
+                top_offset,
                 width,
-                (height - CHROME_HEIGHT - find_h).max(1),
+                (height - top_offset).max(1),
                 1,
             );
         }
@@ -1214,6 +1267,11 @@ unsafe extern "system" fn main_wnd_proc(
                         tabs::find_in_active_tab(&q, false, false, true);
                     }
                     ID_FIND_CLOSE => toggle_find_bar(false),
+                    ID_STALE_ABOUT => tabs::open_new_tab(Some("oxyn://about")),
+                    ID_STALE_DISMISS => {
+                        STALE_BANNER_DISMISSED.with(|c| c.set(true));
+                        layout_chrome_and_browser();
+                    }
                     ID_BTN_SANDBOX => {
                         let msg = if tabs::is_sandbox_active() {
                             "CEF Windows sandbox is ACTIVE (launched via bootstrap.exe)."
@@ -1408,6 +1466,39 @@ fn create_toolbar_controls(parent: HWND) {
     FIND_PREV_HWND.with(|c| c.set(find_prev));
     FIND_NEXT_HWND.with(|c| c.set(find_next));
     FIND_CLOSE_HWND.with(|c| c.set(find_close));
+
+    let static_class = to_wide("STATIC");
+    let stale_msg = crate::scheme::chromium_stale_warning().unwrap_or_default();
+    let stale_wide = to_wide(&stale_msg);
+    let stale_label = unsafe {
+        let lbl = CreateWindowExW(
+            0,
+            static_class.as_ptr(),
+            stale_wide.as_ptr(),
+            WS_CHILD,
+            0,
+            0,
+            400,
+            22,
+            parent,
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        );
+        if !font.is_null() {
+            SendMessageW(lbl, WM_SETFONT, font as WPARAM, 1);
+        }
+        lbl
+    };
+    let stale_about = create_btn("Details", ID_STALE_ABOUT);
+    let stale_dismiss = create_btn("x", ID_STALE_DISMISS);
+    unsafe {
+        ShowWindow(stale_about, SW_HIDE);
+        ShowWindow(stale_dismiss, SW_HIDE);
+    }
+    STALE_BANNER_LABEL.with(|c| c.set(stale_label));
+    STALE_BANNER_ABOUT.with(|c| c.set(stale_about));
+    STALE_BANNER_DISMISS.with(|c| c.set(stale_dismiss));
 
     tabs::with_state_mut(|s| {
         s.toolbar.back = back;
