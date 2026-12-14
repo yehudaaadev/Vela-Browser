@@ -39,6 +39,8 @@ pub struct AppConfig {
     pub cookie_exceptions: Vec<String>,
     pub https_first: bool,
     pub clear_on_exit: bool,
+    pub first_run_completed: bool,
+    pub locale: String,
     pub private_window: bool,
     /// Troubleshooting mode: ignore persisted settings, use bundled filter lists only,
     /// and never start the agent server.
@@ -68,6 +70,8 @@ pub struct PersistedConfig {
     pub cookie_exceptions: Vec<String>,
     pub https_first: bool,
     pub clear_on_exit: bool,
+    pub first_run_completed: bool,
+    pub locale: String,
 }
 
 impl Default for PersistedConfig {
@@ -92,6 +96,8 @@ impl Default for PersistedConfig {
             cookie_exceptions: Vec::new(),
             https_first: true,
             clear_on_exit: false,
+            first_run_completed: false,
+            locale: "en".to_string(),
         }
     }
 }
@@ -231,6 +237,8 @@ impl AppConfig {
             cookie_exceptions,
             https_first,
             clear_on_exit,
+            first_run_completed: persisted.first_run_completed,
+            locale: persisted.locale,
             private_window,
             safe_mode,
         }
@@ -257,6 +265,8 @@ impl AppConfig {
             cookie_exceptions: self.cookie_exceptions.clone(),
             https_first: self.https_first,
             clear_on_exit: self.clear_on_exit,
+            first_run_completed: self.first_run_completed,
+            locale: self.locale.clone(),
         }
     }
 }
@@ -466,6 +476,16 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.clear_on_exit = b;
                 }
             }
+            "first_run_completed" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.first_run_completed = b;
+                }
+            }
+            "locale" => {
+                if let Some(s) = parse_toml_string(val) {
+                    cfg.locale = crate::i18n::Locale::parse(&s).as_str().to_string();
+                }
+            }
             _ => {}
         }
     }
@@ -493,7 +513,9 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          block_third_party_cookies = {}\n\
          cookie_exceptions = [{}]\n\
          https_first = {}\n\
-         clear_on_exit = {}\n",
+         clear_on_exit = {}\n\
+         first_run_completed = {}\n\
+         locale = \"{}\"\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.memory_pressure_sleep_pct,
@@ -513,6 +535,8 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         format_toml_array(&cfg.cookie_exceptions),
         cfg.https_first,
         cfg.clear_on_exit,
+        cfg.first_run_completed,
+        escape_toml_str(&cfg.locale),
     )
 }
 
@@ -792,6 +816,8 @@ mod tests {
             cookie_exceptions: vec!["auth.example".to_string()],
             https_first: true,
             clear_on_exit: true,
+            first_run_completed: true,
+            locale: "id".to_string(),
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

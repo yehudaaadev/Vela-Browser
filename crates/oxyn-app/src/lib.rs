@@ -3,6 +3,7 @@ pub mod cdp;
 pub mod cef_app;
 pub mod config;
 pub mod crash;
+pub mod i18n;
 pub mod scheme;
 pub mod tabs;
 pub mod theme;

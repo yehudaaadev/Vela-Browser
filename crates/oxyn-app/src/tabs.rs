@@ -129,6 +129,8 @@ impl Default for BrowserState {
                 cookie_exceptions: Vec::new(),
                 https_first: true,
                 clear_on_exit: false,
+                first_run_completed: false,
+                locale: "en".to_string(),
                 private_window: false,
                 safe_mode: false,
             },
@@ -233,7 +235,14 @@ pub fn open_startup_tabs() {
     }
     if !restored {
         if urls.is_empty() {
-            open_new_tab(None);
+            let show_welcome = with_state(|s| {
+                !s.config.first_run_completed && !s.config.private_window && !s.config.safe_mode
+            });
+            if show_welcome {
+                open_new_tab(Some("oxyn://welcome"));
+            } else {
+                open_new_tab(None);
+            }
         } else {
             for url in urls {
                 open_new_tab(Some(&url));
@@ -247,6 +256,29 @@ pub fn open_startup_tabs() {
 
 pub fn open_new_tab(url: Option<&str>) {
     let _ = open_tab_internal(url, false);
+}
+
+pub fn complete_first_run(search_template: Option<&str>, locale: Option<&str>) {
+    let persisted = with_state_mut(|s| {
+        s.config.first_run_completed = true;
+        if let Some(tmpl) = search_template {
+            let trimmed = tmpl.trim();
+            if trimmed.starts_with("https://") && trimmed.contains("{query}") {
+                s.config.search_engine_template = trimmed.to_string();
+            }
+        }
+        if let Some(loc) = locale {
+            s.config.locale = crate::i18n::Locale::parse(loc).as_str().to_string();
+        }
+        if s.config.private_window || s.config.safe_mode {
+            None
+        } else {
+            Some(s.config.to_persisted())
+        }
+    });
+    if let Some(p) = persisted {
+        config::save_persisted_config(&config::config_file_path(), &p);
+    }
 }
 
 fn open_tab_internal(url: Option<&str>, agent_controlled: bool) -> TabId {

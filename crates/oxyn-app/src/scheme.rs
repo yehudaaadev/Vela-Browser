@@ -279,13 +279,26 @@ fn route_oxyn_request(
     let sandbox_active = tabs::is_sandbox_active();
     let agent_on = tabs::with_state(|s| s.agent_handle.is_some());
     let safe_mode = tabs::with_state(|s| s.config.safe_mode);
+    let locale = tabs::with_state(|s| s.config.locale.clone());
 
     match path {
         "" | "newtab" => (
             200,
             "text/html",
-            render_newtab_html(is_dark, sandbox_active, agent_on, safe_mode),
+            render_newtab_html(is_dark, sandbox_active, agent_on, safe_mode, &locale),
         ),
+        "welcome" => (
+            200,
+            "text/html",
+            render_welcome_html(is_dark, &locale),
+        ),
+        "api/welcome/complete" => {
+            let engine = query_param(query_raw, "engine");
+            let loc = query_param(query_raw, "locale");
+            let tmpl = engine.as_deref().and_then(search_engine_preset_template);
+            tabs::complete_first_run(tmpl, loc.as_deref());
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
         "about" => (
             200,
             "text/html",
@@ -486,26 +499,98 @@ fn base_css(is_dark: bool) -> &'static str {
     }
 }
 
-fn render_newtab_html(is_dark: bool, sandbox_active: bool, agent_on: bool, safe_mode: bool) -> String {
-    let sbx = if sandbox_active { "Sandbox: ACTIVE" } else { "Sandbox: OFF" };
-    let agent = if agent_on { "Agent: ON" } else { "Agent: OFF" };
+fn search_engine_preset_template(id: &str) -> Option<&'static str> {
+    match id {
+        "duckduckgo" => Some("https://duckduckgo.com/?q={query}"),
+        "startpage" => Some("https://www.startpage.com/do/search?q={query}"),
+        "brave" => Some("https://search.brave.com/search?q={query}"),
+        "ecosia" => Some("https://www.ecosia.org/search?q={query}"),
+        "kagi" => Some("https://kagi.com/search?q={query}"),
+        "google" => Some("https://www.google.com/search?q={query}"),
+        _ => None,
+    }
+}
+
+fn render_welcome_html(is_dark: bool, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
+    let en_sel = if locale_code != "id" { "selected" } else { "" };
+    let id_sel = if locale_code == "id" { "selected" } else { "" };
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p>{intro}</p>\
+         <h2>{search_h}</h2>\
+         <p>{search_note}</p>\
+         <div id=\"engines\">\
+         <label class=\"row\"><span><input type=\"radio\" name=\"eng\" value=\"duckduckgo\"> <strong>DuckDuckGo</strong> — privacy-focused, no account</span></label>\
+         <label class=\"row\"><span><input type=\"radio\" name=\"eng\" value=\"startpage\"> <strong>Startpage</strong> — Google results without Google tracking</span></label>\
+         <label class=\"row\"><span><input type=\"radio\" name=\"eng\" value=\"brave\"> <strong>Brave Search</strong> — independent search index</span></label>\
+         <label class=\"row\"><span><input type=\"radio\" name=\"eng\" value=\"ecosia\"> <strong>Ecosia</strong> — ad revenue funds tree planting</span></label>\
+         <label class=\"row\"><span><input type=\"radio\" name=\"eng\" value=\"kagi\"> <strong>Kagi</strong> — ad-free paid search (requires account)</span></label>\
+         <label class=\"row\"><span><input type=\"radio\" name=\"eng\" value=\"google\"> <strong>Google</strong> — standard Google Search</span></label>\
+         </div>\
+         <h2>{lang_h}</h2>\
+         <p><select id=\"loc\"><option value=\"en\" {en_sel}>English</option><option value=\"id\" {id_sel}>Bahasa Indonesia</option></select></p>\
+         <p><button id=\"save\">{btn}</button></p>\
+         <script>\
+         document.getElementById('save').addEventListener('click',()=>{{const sel=document.querySelector('input[name=\"eng\"]:checked');const eng=sel?sel.value:'duckduckgo';const loc=document.getElementById('loc').value;fetch('oxyn://api/welcome/complete?engine='+encodeURIComponent(eng)+'&locale='+encodeURIComponent(loc),{{method:'POST'}}).then(()=>{{location.href='oxyn://newtab';}});}});\
+         </script></div></body></html>",
+        title = html_esc(tr.welcome_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.welcome_heading),
+        intro = html_esc(tr.welcome_intro),
+        search_h = html_esc(tr.welcome_search_heading),
+        search_note = html_esc(tr.welcome_search_note),
+        lang_h = html_esc(tr.welcome_lang_heading),
+        en_sel = en_sel,
+        id_sel = id_sel,
+        btn = html_esc(tr.welcome_continue),
+    )
+}
+
+fn render_newtab_html(
+    is_dark: bool,
+    sandbox_active: bool,
+    agent_on: bool,
+    safe_mode: bool,
+    locale_code: &str,
+) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
+    let sbx = if sandbox_active {
+        tr.sandbox_active
+    } else {
+        tr.sandbox_off
+    };
+    let agent = if agent_on {
+        tr.agent_on
+    } else {
+        tr.agent_off
+    };
     let safe = if safe_mode {
         "<span class=\"pill\" style=\"color:#f85149\">SAFE MODE</span>"
     } else {
         ""
     };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>New Tab - Oxyn</title><style>{}</style></head>\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
          <body><div class=\"card\"><h1>Oxyn</h1>\
-         <p>Ad-free, memory-efficient, agent-ready desktop browser.</p>\
-         <p><span class=\"pill\">{}</span><span class=\"pill\">{}</span>{}</p>\
-         <p>Shortcuts: <code>Ctrl+T</code> new tab, <code>Ctrl+W</code> close, <code>Ctrl+D</code> bookmark, <code>Ctrl+F</code> find, <code>Ctrl+Shift+K</code> kill AI.</p>\
-         <p><a href=\"oxyn://bookmarks\">Bookmarks</a> · <a href=\"oxyn://history\">History</a> · <a href=\"oxyn://downloads\">Downloads</a> · <a href=\"oxyn://settings\">Settings</a> · <a href=\"oxyn://about\">About</a></p>\
+         <p>{tagline}</p>\
+         <p><span class=\"pill\">{sbx}</span><span class=\"pill\">{agent}</span>{safe}</p>\
+         <p>{shortcuts}: <code>Ctrl+T</code>, <code>Ctrl+W</code>, <code>Ctrl+D</code>, <code>Ctrl+F</code>, <code>F6</code>, <code>Ctrl+Shift+K</code>.</p>\
+         <p><a href=\"oxyn://bookmarks\">{bm}</a> · <a href=\"oxyn://history\">{hist}</a> · <a href=\"oxyn://downloads\">{dl}</a> · <a href=\"oxyn://settings\">{set}</a> · <a href=\"oxyn://about\">{about}</a></p>\
          </div></body></html>",
-        base_css(is_dark),
-        sbx,
-        agent,
-        safe
+        title = html_esc(tr.newtab_title),
+        css = base_css(is_dark),
+        tagline = html_esc(tr.newtab_tagline),
+        sbx = html_esc(sbx),
+        agent = html_esc(agent),
+        safe = safe,
+        shortcuts = html_esc(tr.shortcuts_label),
+        bm = html_esc(tr.nav_bookmarks),
+        hist = html_esc(tr.nav_history),
+        dl = html_esc(tr.nav_downloads),
+        set = html_esc(tr.nav_settings),
+        about = html_esc(tr.nav_about),
     )
 }
 
@@ -904,5 +989,20 @@ mod tests {
         let msg = chromium_stale_warning_for_days(91, 90).expect("91 > 90 should warn");
         assert!(msg.contains("91 days old"));
         assert!(msg.contains(">90d"));
+    }
+
+    #[test]
+    fn welcome_page_does_not_preselect_search_engine_and_newtab_supports_en_id() {
+        let welcome_en = render_welcome_html(true, "en");
+        assert!(welcome_en.contains("Welcome to Oxyn"));
+        assert!(!welcome_en.contains(" checked"));
+        let welcome_id = render_welcome_html(false, "id");
+        assert!(welcome_id.contains("Selamat Datang di Oxyn"));
+
+        let nt_en = render_newtab_html(true, true, false, false, "en");
+        assert!(nt_en.contains("New Tab - Oxyn"));
+        let nt_id = render_newtab_html(true, true, false, false, "id");
+        assert!(nt_id.contains("Tab Baru - Oxyn"));
+        assert!(nt_id.contains("Markah"));
     }
 }
