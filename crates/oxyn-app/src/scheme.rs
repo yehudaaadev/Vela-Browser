@@ -3,7 +3,7 @@ use std::{cell::Cell, sync::Arc};
 use cef::*;
 use oxyn_core::{downloads::DownloadStatus, history::HistoryRange, permissions::PermissionKind};
 
-use crate::tabs;
+use crate::{tabs, update};
 
 const OXYN_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'";
 pub const BUNDLED_CHROMIUM_RELEASE_DATE: &str = "2026-12-01";
@@ -265,7 +265,7 @@ fn route_oxyn_request(
         "about" => (
             200,
             "text/html",
-            render_about_html(is_dark, sandbox_active, safe_mode),
+            render_about_html(is_dark, sandbox_active, safe_mode, update::configured_repo().is_some()),
         ),
         "bookmarks" => (200, "text/html", render_bookmarks_html(is_dark)),
         "history" => {
@@ -354,6 +354,17 @@ fn route_oxyn_request(
                 }
             }
             (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/update/check" => {
+            let started = update::start_check();
+            (
+                200,
+                "application/json",
+                format!("{{\"ok\":true,\"started\":{started}}}"),
+            )
+        }
+        "api/update/status" => {
+            (200, "application/json", update::status().to_string())
         }
         _ => (
             404,
@@ -681,7 +692,12 @@ fn render_crash_html(is_dark: bool, original_url: &str, reason: &str) -> String 
     )
 }
 
-fn render_about_html(is_dark: bool, sandbox_active: bool, safe_mode: bool) -> String {
+fn render_about_html(
+    is_dark: bool,
+    sandbox_active: bool,
+    safe_mode: bool,
+    update_enabled: bool,
+) -> String {
     let oxyn_ver = env!("CARGO_PKG_VERSION");
     let cef_ver = format!(
         "{}.{}.{}",
@@ -711,6 +727,29 @@ fn render_about_html(is_dark: bool, sandbox_active: bool, safe_mode: bool) -> St
         ),
         None => String::new(),
     };
+    let updates_ui = if update_enabled {
+        "<p>Updates: <button id=\"oxyn-upd-check\">Check for updates</button> <span id=\"oxyn-upd-res\" style=\"font-size:12px;opacity:.85\"></span></p>\
+         <script>(function(){{\
+            var b=document.getElementById('oxyn-upd-check');\
+            var r=document.getElementById('oxyn-upd-res');\
+            if(b)b.addEventListener('click',function(){{\
+               b.disabled=true;r.textContent='Checking…';\
+               fetch('oxyn://api/update/check',{{method:'POST'}}).then(function(){{\
+                  var n=0;\
+                  var t=setInterval(function(){{\
+                     n++;fetch('oxyn://api/update/status',{{method:'POST'}}).then(function(x){{return x.json();}}).then(function(s){{\
+                        if(s.checking||(s.idle&&n<3))return;\
+                        clearInterval(t);b.disabled=false;\
+                        if(s.disabled)r.textContent='disabled';\
+                        else if(s.error)r.textContent='Check failed: '+s.error;\
+                        else if(s.update_available)r.textContent='New version '+s.latest_version+' available.';\
+                        else r.textContent='Up to date ('+s.latest_version+').';\
+                     }});\
+                     if(n>=20){{clearInterval(t);b.disabled=false;r.textContent='Check timed out.';}}\
+                  }},1000);}});}});}})();</script>"
+    } else {
+        "<p>Updates: checking is <strong>disabled</strong> in this build (no release channel configured; set the <code>UPDATE_REPO</code> environment variable to enable). No automatic checks are ever made.</p>"
+    };
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>About Oxyn</title><style>{}</style></head>\
          <body><div class=\"card\"><h1>About Oxyn</h1>\
@@ -718,6 +757,7 @@ fn render_about_html(is_dark: bool, sandbox_active: bool, safe_mode: bool) -> St
          <p>CEF version: <code>{}</code></p>\
          <p>Chromium version: <code>{}</code></p>\
          {age_note}\
+         {updates_ui}\
          <p>Windows CEF Sandbox: <code>{}</code></p>\
          {mode_note}\
          <p>License: MPL-2.0</p>\

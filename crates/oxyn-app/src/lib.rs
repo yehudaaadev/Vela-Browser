@@ -6,6 +6,7 @@ pub mod crash;
 pub mod scheme;
 pub mod tabs;
 pub mod theme;
+pub mod update;
 pub mod window;
 
 #[cfg(all(target_os = "windows", feature = "sandbox"))]
