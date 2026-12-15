@@ -302,24 +302,38 @@ fn route_oxyn_request(
         "about" => (
             200,
             "text/html",
-            render_about_html(is_dark, sandbox_active, safe_mode, update::configured_repo().is_some()),
+            render_about_html(
+                is_dark,
+                sandbox_active,
+                safe_mode,
+                update::configured_repo().is_some(),
+                &locale,
+            ),
         ),
-        "bookmarks" => (200, "text/html", render_bookmarks_html(is_dark)),
+        "bookmarks" => (200, "text/html", render_bookmarks_html(is_dark, &locale)),
         "history" => {
             let q = query_param(query_raw, "q").unwrap_or_default();
-            (200, "text/html", render_history_html(is_dark, &q))
+            (200, "text/html", render_history_html(is_dark, &q, &locale))
         }
-        "downloads" => (200, "text/html", render_downloads_html(is_dark)),
-        "settings" => (200, "text/html", render_settings_html(is_dark)),
+        "downloads" => (200, "text/html", render_downloads_html(is_dark, &locale)),
+        "settings" => (200, "text/html", render_settings_html(is_dark, &locale)),
         "https-warning" => {
             let target = query_param(query_raw, "url").unwrap_or_default();
             let host = query_param(query_raw, "host").unwrap_or_default();
-            (200, "text/html", render_https_warning_html(is_dark, &target, &host))
+            (
+                200,
+                "text/html",
+                render_https_warning_html(is_dark, &target, &host, &locale),
+            )
         }
         "crash" => {
             let target = query_param(query_raw, "url").unwrap_or_default();
             let reason = query_param(query_raw, "reason").unwrap_or_default();
-            (200, "text/html", render_crash_html(is_dark, &target, &reason))
+            (
+                200,
+                "text/html",
+                render_crash_html(is_dark, &target, &reason, &locale),
+            )
         }
         "api/https/bypass" => {
             if let Some(host) = query_param(query_raw, "host") {
@@ -594,32 +608,39 @@ fn render_newtab_html(
     )
 }
 
-fn render_bookmarks_html(is_dark: bool) -> String {
+fn render_bookmarks_html(is_dark: bool, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let items = tabs::bookmarks_snapshot();
     let mut rows = String::new();
     for b in items {
         rows.push_str(&format!(
             "<div class=\"row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;opacity:.7\">{u}</div></div>\
-             <button onclick=\"fetch('oxyn://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">Remove</button></div>",
+             <button onclick=\"fetch('oxyn://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">{rm}</button></div>",
             id = b.id,
             u = safe_href(&b.url),
-            t = html_esc(&b.title)
+            t = html_esc(&b.title),
+            rm = html_esc(tr.btn_remove),
         ));
     }
     if rows.is_empty() {
-        rows.push_str("<p>No bookmarks yet. Press <code>Ctrl+D</code> on any page to save it.</p>");
+        rows.push_str(&format!("<p>{}</p>", html_esc(tr.bookmarks_empty)));
     }
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Bookmarks - Oxyn</title><style>{}</style></head>\
-         <body><div class=\"card\"><h1>Bookmarks</h1>\
-         <p>Import Netscape HTML: <input type=\"file\" id=\"imp\" accept=\".html,.htm\"> \
-         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('oxyn://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">Import</button></p>\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p>{imp_lbl} <input type=\"file\" id=\"imp\" accept=\".html,.htm\"> \
+         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('oxyn://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">{imp_btn}</button></p>\
          {rows}</div></body></html>",
-        base_css(is_dark),
+        title = html_esc(tr.bookmarks_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.nav_bookmarks),
+        imp_lbl = html_esc(tr.bookmarks_import_label),
+        imp_btn = html_esc(tr.bookmarks_import_btn),
     )
 }
 
-fn render_history_html(is_dark: bool, query: &str) -> String {
+fn render_history_html(is_dark: bool, query: &str, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let (enabled, entries) = tabs::history_snapshot(query);
     let mut rows = String::new();
     for e in entries {
@@ -630,48 +651,63 @@ fn render_history_html(is_dark: bool, query: &str) -> String {
         ));
     }
     if rows.is_empty() {
-        rows.push_str("<p>No history entries.</p>");
+        rows.push_str(&format!("<p>{}</p>", html_esc(tr.history_empty)));
     }
-    let toggle_label = if enabled { "Disable History" } else { "Enable History" };
+    let toggle_label = if enabled { tr.history_disable } else { tr.history_enable };
     let next_enabled = if enabled { "false" } else { "true" };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>History - Oxyn</title><style>{}</style></head>\
-         <body><div class=\"card\"><h1>History</h1>\
-         <p><input type=\"text\" id=\"q\" value=\"{q}\" placeholder=\"Search history...\"> \
-         <button onclick=\"location.href='oxyn://history?q='+encodeURIComponent(document.getElementById('q').value)\">Search</button> \
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p><input type=\"text\" id=\"q\" value=\"{q}\" placeholder=\"{ph}\"> \
+         <button onclick=\"location.href='oxyn://history?q='+encodeURIComponent(document.getElementById('q').value)\">{search}</button> \
          <button onclick=\"fetch('oxyn://api/history/toggle?enabled={next_enabled}',{{method:'POST'}}).then(()=>location.reload())\">{toggle_label}</button></p>\
-         <p>Clear: <button onclick=\"fetch('oxyn://api/history/clear?range=1h',{{method:'POST'}}).then(()=>location.reload())\">Last Hour</button> \
-         <button onclick=\"fetch('oxyn://api/history/clear?range=24h',{{method:'POST'}}).then(()=>location.reload())\">24 Hours</button> \
-         <button onclick=\"fetch('oxyn://api/history/clear?range=7d',{{method:'POST'}}).then(()=>location.reload())\">7 Days</button> \
-         <button onclick=\"fetch('oxyn://api/history/clear?range=all',{{method:'POST'}}).then(()=>location.reload())\">All Time</button></p>\
+         <p>{clear_lbl} <button onclick=\"fetch('oxyn://api/history/clear?range=1h',{{method:'POST'}}).then(()=>location.reload())\">{c1h}</button> \
+         <button onclick=\"fetch('oxyn://api/history/clear?range=24h',{{method:'POST'}}).then(()=>location.reload())\">{c24h}</button> \
+         <button onclick=\"fetch('oxyn://api/history/clear?range=7d',{{method:'POST'}}).then(()=>location.reload())\">{c7d}</button> \
+         <button onclick=\"fetch('oxyn://api/history/clear?range=all',{{method:'POST'}}).then(()=>location.reload())\">{call}</button></p>\
          {rows}</div></body></html>",
-        base_css(is_dark),
+        title = html_esc(tr.history_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.nav_history),
         q = html_esc(query),
+        ph = html_esc(tr.history_search_placeholder),
+        search = html_esc(tr.history_search_btn),
+        toggle_label = html_esc(toggle_label),
+        clear_lbl = html_esc(tr.history_clear_label),
+        c1h = html_esc(tr.history_clear_1h),
+        c24h = html_esc(tr.history_clear_24h),
+        c7d = html_esc(tr.history_clear_7d),
+        call = html_esc(tr.history_clear_all),
     )
 }
 
-fn render_downloads_html(is_dark: bool) -> String {
+fn render_downloads_html(is_dark: bool, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let list = tabs::downloads_snapshot();
     let mut rows = String::new();
     for d in list {
         let status_str = match d.status {
             DownloadStatus::InProgress => d
                 .progress_percent()
-                .map(|p| format!("Downloading ({p}%)"))
-                .unwrap_or_else(|| "Downloading...".to_string()),
-            DownloadStatus::Completed => "Completed".to_string(),
-            DownloadStatus::Cancelled => "Cancelled".to_string(),
-            DownloadStatus::Blocked => "Blocked".to_string(),
+                .map(|p| format!("{} ({p}%)", tr.downloads_in_progress.trim_end_matches("...")))
+                .unwrap_or_else(|| tr.downloads_in_progress.to_string()),
+            DownloadStatus::Completed => tr.downloads_completed.to_string(),
+            DownloadStatus::Cancelled => tr.downloads_cancelled.to_string(),
+            DownloadStatus::Blocked => tr.downloads_blocked.to_string(),
         };
         let actions = match d.status {
             DownloadStatus::InProgress => format!(
-                "<button onclick=\"fetch('oxyn://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">Cancel</button>",
-                d.id
+                "<button onclick=\"fetch('oxyn://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">{}</button>",
+                d.id,
+                html_esc(tr.btn_cancel)
             ),
             DownloadStatus::Completed => format!(
-                "<button onclick=\"fetch('oxyn://api/downloads/open?id={}',{{method:'POST'}})\">Open File</button> \
-                 <button onclick=\"fetch('oxyn://api/downloads/folder?id={}',{{method:'POST'}})\">Show Folder</button>",
-                d.id, d.id
+                "<button onclick=\"fetch('oxyn://api/downloads/open?id={}',{{method:'POST'}})\">{}</button> \
+                 <button onclick=\"fetch('oxyn://api/downloads/folder?id={}',{{method:'POST'}})\">{}</button>",
+                d.id,
+                html_esc(tr.btn_open_file),
+                d.id,
+                html_esc(tr.btn_show_folder)
             ),
             _ => String::new(),
         };
@@ -684,16 +720,19 @@ fn render_downloads_html(is_dark: bool) -> String {
         ));
     }
     if rows.is_empty() {
-        rows.push_str("<p>No downloads in this session.</p>");
+        rows.push_str(&format!("<p>{}</p>", html_esc(tr.downloads_empty)));
     }
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Downloads - Oxyn</title><style>{}</style></head>\
-         <body><div class=\"card\"><h1>Downloads</h1>{rows}</div></body></html>",
-        base_css(is_dark),
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>{rows}</div></body></html>",
+        title = html_esc(tr.downloads_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.nav_downloads),
     )
 }
 
-fn render_settings_html(is_dark: bool) -> String {
+fn render_settings_html(is_dark: bool, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let perms = tabs::permissions_snapshot();
     let mut perm_rows = String::new();
     for (origin, map) in perms.entries {
@@ -706,27 +745,28 @@ fn render_settings_html(is_dark: bool) -> String {
             };
             perm_rows.push_str(&format!(
                 "<div class=\"row\"><div><code>{}</code> · {} ({:?})</div>\
-                 <button class=\"oxyn-perm-remove\" data-origin=\"{}\" data-kind=\"{}\">Remove</button></div>",
+                 <button class=\"oxyn-perm-remove\" data-origin=\"{}\" data-kind=\"{}\">{}</button></div>",
                 html_esc(&origin),
                 kind.label(),
                 dec,
                 html_esc(&origin),
-                kind_key
+                kind_key,
+                html_esc(tr.btn_remove)
             ));
         }
     }
     if perm_rows.is_empty() {
-        perm_rows.push_str("<p>No saved site permissions.</p>");
+        perm_rows.push_str(&format!("<p>{}</p>", html_esc(tr.settings_perms_empty)));
     }
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Settings - Oxyn</title><style>{}</style></head>\
-         <body><div class=\"card\"><h1>Settings &amp; Site Permissions</h1>\
-         <p>Use <strong>Menu &rarr; Settings</strong> for adblock, sleep timeout, allowlist, and agent settings.</p>\
-         <h2>Site Permissions (Camera, Mic, Geolocation, Notifications)</h2>\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p>{menu_hint}</p>\
+         <h2>{perms_h}</h2>\
          {perm_rows}\
-         <h2>Privacy Data</h2>\
-         <p><button onclick=\"fetch('oxyn://api/privacy/clear',{{method:'POST'}}).then(()=>alert('Cleared cookies, cache, and history.'))\">Clear Browsing Data Now</button></p>\
-         <p style=\"margin-top:16px\">Passwords: CEF's built-in password manager is disabled. Use an external password manager.</p>\
+         <h2>{priv_h}</h2>\
+         <p><button onclick=\"fetch('oxyn://api/privacy/clear',{{method:'POST'}}).then(()=>alert('{clear_done}'))\">{clear_btn}</button></p>\
+         <p style=\"margin-top:16px\">{pw_note}</p>\
          </div>\
          <script>(function(){{\
             document.querySelectorAll('.oxyn-perm-remove').forEach(function(btn){{\
@@ -735,29 +775,39 @@ fn render_settings_html(is_dark: bool) -> String {
                 }});\
             }});\
          }})();</script></body></html>",
-        base_css(is_dark),
+        title = html_esc(tr.settings_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.settings_heading),
+        menu_hint = html_esc(tr.settings_menu_hint),
+        perms_h = html_esc(tr.settings_perms_heading),
+        priv_h = html_esc(tr.settings_privacy_heading),
+        clear_done = html_esc(tr.settings_clear_done),
+        clear_btn = html_esc(tr.settings_clear_btn),
+        pw_note = html_esc(tr.settings_passwords_note),
     )
 }
 
-fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str) -> String {
+fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let safe_url = html_esc(http_url);
     let safe_host = html_esc(host);
     // Only a plain http(s) target may be resumed. The target is passed through data
     // attributes (never interpolated into a JS string), so quotes in the URL cannot
     // break out of the click handler and run script in the oxyn:// origin.
     let proceed = if http_url.trim_start().to_ascii_lowercase().starts_with("http://") {
-        "<button id=\"oxyn-proceed\" data-host=\"HOST\" data-url=\"URL\">Proceed Anyway (Insecure HTTP)</button>"
-            .replace("HOST", &safe_host)
-            .replace("URL", &safe_url)
+        format!(
+            "<button id=\"oxyn-proceed\" data-host=\"{safe_host}\" data-url=\"{safe_url}\">{}</button>",
+            html_esc(tr.https_proceed)
+        )
     } else {
         String::new()
     };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>HTTPS Unavailable - Oxyn</title><style>{}</style></head>\
-         <body><div class=\"card\"><h1>HTTPS Connection Failed</h1>\
-         <p>Oxyn tried to connect securely to <code>{safe_host}</code> using HTTPS-first mode, but the secure connection failed.</p>\
-         <p>Target URL: <code>{safe_url}</code></p>\
-         <p><button id=\"oxyn-back\">Go Back</button> {proceed}</p>\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p>{intro} (<code>{safe_host}</code>)</p>\
+         <p>{target_lbl} <code>{safe_url}</code></p>\
+         <p><button id=\"oxyn-back\">{go_back}</button> {proceed}</p>\
          <script>(function(){{\
             var back=document.getElementById('oxyn-back');\
             if(back)back.addEventListener('click',function(){{history.back();}});\
@@ -769,35 +819,48 @@ fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str) -> Strin
             }});\
          }})();</script>\
          </div></body></html>",
-        base_css(is_dark),
+        title = html_esc(tr.https_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.https_heading),
+        intro = html_esc(tr.https_intro),
+        target_lbl = html_esc(tr.https_target_label),
+        go_back = html_esc(tr.https_go_back),
     )
 }
 
-fn render_crash_html(is_dark: bool, original_url: &str, reason: &str) -> String {
+fn render_crash_html(is_dark: bool, original_url: &str, reason: &str, locale_code: &str) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let safe_url = html_esc(original_url);
     let safe_reason = html_esc(if reason.trim().is_empty() {
-        "Renderer process crashed"
+        tr.crash_default_reason
     } else {
         reason
     });
     let reload = if original_url.starts_with("http://") || original_url.starts_with("https://") {
         format!(
-            "<a class=\"btn\" href=\"{safe_url}\">Reload page</a>"
+            "<a class=\"btn\" href=\"{safe_url}\">{}</a>",
+            html_esc(tr.crash_reload)
         )
     } else {
         String::new()
     };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Tab crashed - Oxyn</title><style>{css}\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}\
          .btn{{display:inline-block;padding:8px 14px;border:1px solid #38414e;border-radius:6px;text-decoration:none}}\
          </style></head>\
-         <body><div class=\"card\"><h1>This tab crashed</h1>\
-         <p>{safe_reason}. Only this tab was affected; your other tabs are still open.</p>\
-         <p>Page: <code>{safe_url}</code></p>\
-         <p>{reload} <a class=\"btn\" href=\"oxyn://newtab\">Open a new tab</a></p>\
-         <p style=\"font-size:12px;opacity:.7\">Tips: reload the page, close this tab, or run <code>oxyn-app --safe-mode</code> when troubleshooting.</p>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p>{safe_reason}. {iso_note}</p>\
+         <p>{page_lbl} <code>{safe_url}</code></p>\
+         <p>{reload} <a class=\"btn\" href=\"oxyn://newtab\">{open_nt}</a></p>\
+         <p style=\"font-size:12px;opacity:.7\">{tips}</p>\
          </div></body></html>",
+        title = html_esc(tr.crash_title),
         css = base_css(is_dark),
+        heading = html_esc(tr.crash_heading),
+        iso_note = html_esc(tr.crash_isolation_note),
+        page_lbl = html_esc(tr.crash_page_label),
+        open_nt = html_esc(tr.crash_open_newtab),
+        tips = html_esc(tr.crash_tips),
     )
 }
 
@@ -806,7 +869,9 @@ fn render_about_html(
     sandbox_active: bool,
     safe_mode: bool,
     update_enabled: bool,
+    locale_code: &str,
 ) -> String {
+    let tr = crate::i18n::strings_for_code(locale_code);
     let oxyn_ver = env!("CARGO_PKG_VERSION");
     let cef_ver = format!(
         "{}.{}.{}",
@@ -823,9 +888,12 @@ fn render_about_html(
     );
     let sbx = if sandbox_active { "ACTIVE" } else { "OFF" };
     let mode_note = if safe_mode {
-        "<p style=\"color:#f85149\"><strong>SAFE MODE:</strong> persisted settings ignored, bundled filter lists only, agent server disabled.</p>"
+        format!(
+            "<p style=\"color:#f85149\"><strong>{}</strong></p>",
+            html_esc(tr.about_safe_mode_note)
+        )
     } else {
-        ""
+        String::new()
     };
     let age_note = match chromium_age_days() {
         Some(days) if days > DEFAULT_CHROMIUM_STALE_DAYS => format!(
@@ -837,7 +905,8 @@ fn render_about_html(
         None => String::new(),
     };
     let updates_ui = if update_enabled {
-        "<p>Updates: <button id=\"oxyn-upd-check\">Check for updates</button> <span id=\"oxyn-upd-res\" style=\"font-size:12px;opacity:.85\"></span></p>\
+        format!(
+            "<p>{lbl} <button id=\"oxyn-upd-check\">{btn}</button> <span id=\"oxyn-upd-res\" style=\"font-size:12px;opacity:.85\"></span></p>\
          <script>(function(){{\
             var b=document.getElementById('oxyn-upd-check');\
             var r=document.getElementById('oxyn-upd-res');\
@@ -854,28 +923,38 @@ fn render_about_html(
                         else if(s.update_available)r.textContent='New version '+s.latest_version+' available.';\
                         else r.textContent='Up to date ('+s.latest_version+').';\
                      }});\
-                     if(n>=20){{clearInterval(t);b.disabled=false;r.textContent='Check timed out.';}}\
-                  }},1000);}});}});}})();</script>"
+                     if(n>=20){{clearInterval(t);b.disabled=false;r.textContent='Check timed out.';}} \
+                  }},1000);}});}});}})();</script>",
+            lbl = html_esc(tr.about_updates_label),
+            btn = html_esc(tr.about_updates_check),
+        )
     } else {
-        "<p>Updates: checking is <strong>disabled</strong> in this build (no release channel configured; set the <code>UPDATE_REPO</code> environment variable to enable). No automatic checks are ever made.</p>"
+        format!(
+            "<p>{lbl} {msg}</p>",
+            lbl = html_esc(tr.about_updates_label),
+            msg = html_esc(tr.about_updates_disabled),
+        )
     };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>About Oxyn</title><style>{}</style></head>\
-         <body><div class=\"card\"><h1>About Oxyn</h1>\
-         <p>Oxyn version: <code>{}</code> (experimental / pre-release)</p>\
-         <p>CEF version: <code>{}</code></p>\
-         <p>Chromium version: <code>{}</code></p>\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
+         <body><div class=\"card\"><h1>{heading}</h1>\
+         <p>{ver_lbl} <code>{oxyn_ver}</code></p>\
+         <p>{cef_lbl} <code>{cef_ver}</code></p>\
+         <p>{chr_lbl} <code>{chrome_ver}</code></p>\
          {age_note}\
          {updates_ui}\
-         <p>Windows CEF Sandbox: <code>{}</code></p>\
+         <p>{sbx_lbl} <code>{sbx}</code></p>\
          {mode_note}\
-         <p>License: MPL-2.0</p>\
+         <p>{lic_lbl} MPL-2.0</p>\
          </div></body></html>",
-        base_css(is_dark),
-        oxyn_ver,
-        cef_ver,
-        chrome_ver,
-        sbx
+        title = html_esc(tr.about_title),
+        css = base_css(is_dark),
+        heading = html_esc(tr.about_heading),
+        ver_lbl = html_esc(tr.about_version_label),
+        cef_lbl = html_esc(tr.about_cef_label),
+        chr_lbl = html_esc(tr.about_chromium_label),
+        sbx_lbl = html_esc(tr.about_sandbox_label),
+        lic_lbl = html_esc(tr.about_license_label),
     )
 }
 
@@ -902,24 +981,33 @@ mod tests {
 
     #[test]
     fn internal_page_scripts_have_no_format_leftovers() {
-        for html in [
-            render_settings_html(true),
-            render_https_warning_html(false, "http://a.example/", "a.example"),
-        ] {
-            assert!(!html.contains("{{"), "unformatted brace in {html}");
-            assert!(!html.contains("}}"), "unformatted brace in {html}");
+        for loc in ["en", "id"] {
+            for html in [
+                render_settings_html(true, loc),
+                render_https_warning_html(false, "http://a.example/", "a.example", loc),
+                render_about_html(true, true, false, true, loc),
+            ] {
+                assert!(!html.contains("{{"), "unformatted brace in {html}");
+                assert!(!html.contains("}}"), "unformatted brace in {html}");
+            }
         }
+        assert!(render_bookmarks_html(true, "id").contains("Markah"));
+        assert!(render_history_html(true, "", "id").contains("Riwayat"));
+        assert!(render_downloads_html(true, "id").contains("Unduhan"));
+        assert!(render_settings_html(true, "id").contains("Pengaturan"));
+        assert!(render_about_html(true, true, false, false, "id").contains("Tentang Oxyn"));
     }
 
     #[test]
     fn crash_page_escapes_urls_and_only_links_http() {
         let hostile = "https://example.com/\"'><script>alert(1)</script>";
-        let html = render_crash_html(true, hostile, "Renderer process crashed");
+        let html = render_crash_html(true, hostile, "Renderer process crashed", "en");
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(html.contains("&lt;script&gt;"));
 
-        let js = render_crash_html(false, "javascript:alert(1)", "crash");
+        let js = render_crash_html(false, "javascript:alert(1)", "crash", "id");
         assert!(!js.contains("href=\"javascript:"));
+        assert!(js.contains("Tab ini mengalami crash"));
     }
 
     #[test]
@@ -971,13 +1059,13 @@ mod tests {
     #[test]
     fn https_warning_keeps_target_out_of_script_and_requires_http() {
         let hostile = "http://ex.example/'+alert(1)+'?q=\"x\"";
-        let html = render_https_warning_html(true, hostile, "ex.example");
+        let html = render_https_warning_html(true, hostile, "ex.example", "en");
         // The raw quote/plus sequence must not appear unescaped inside the page script.
         assert!(!html.contains("'+alert(1)+'"));
         assert!(html.contains("data-url="));
         assert!(html.contains("&#39;+alert(1)+&#39;"));
 
-        let js = render_https_warning_html(false, "javascript:alert(1)", "x");
+        let js = render_https_warning_html(false, "javascript:alert(1)", "x", "en");
         assert!(!js.contains("id=\"oxyn-proceed\""));
         assert!(!js.contains("data-url"));
     }

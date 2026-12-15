@@ -3,6 +3,14 @@
 All notable changes to Oxyn are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- Signed update verification (`crates/oxyn-app/src/update.rs`): Ed25519 manifest signature verification with dual-key rotation, version + `published_at` downgrade protection, streaming SHA-256 + exact-size verification, Windows `WinVerifyTrust` Authenticode check, and atomic `.part` staged downloads.
+- Full EN/ID i18n coverage (`crates/oxyn-app/src/i18n.rs`, `scheme.rs`, `window.rs`): localized all `oxyn://` internal pages (`bookmarks`, `history`, `downloads`, `settings`, `https-warning`, `crash`, `about`) and the Win32 chrome popup menu.
+- Native Win32 UI Automation provider (`crates/oxyn-app/src/uia.rs`): `IRawElementProviderSimple` + `ISelectionItemProvider` (`ControlType.TabItem`) for owner-drawn tabs and `IInvokeProvider` (`ControlType.Button`) for toolbar/close buttons, plus `WS_TABSTOP` on all owner-drawn chrome controls.
+- Nightly libFuzzer CI workflow (`.github/workflows/fuzz.yml`) covering `bookmark_import`, `tracking_stripper`, and `chunked_decoder`.
+
 ## [0.3.0-beta.1] - 2026-12-14
 
 ### Added

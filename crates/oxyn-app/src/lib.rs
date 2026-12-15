@@ -7,6 +7,7 @@ pub mod i18n;
 pub mod scheme;
 pub mod tabs;
 pub mod theme;
+pub mod uia;
 pub mod update;
 pub mod window;
 

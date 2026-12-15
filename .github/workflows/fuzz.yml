@@ -1,0 +1,55 @@
+name: Nightly Fuzz (libFuzzer)
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Max fuzzing time per target in seconds'
+        required: false
+        default: '120'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - bookmark_import
+          - tracking_stripper
+          - chunked_decoder
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust nightly toolchain
+        uses: dtolnay/rust-toolchain@e9e141698705e1274624829b3855d27d9b0047a4 # nightly
+        with:
+          toolchain: nightly
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd9d6 # v2.7.8
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Run libFuzzer target
+        working-directory: fuzz
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=${FUZZ_SECONDS}
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore

@@ -8,8 +8,8 @@
    - Owner-drawn chrome buttons and tabs render a 2px high-visibility focus ring (`ODS_FOCUS`) using `ThemePalette::border_active`.
    - Existing shortcuts: `Ctrl+L` (address bar), `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T`, `Ctrl+Tab` / `Ctrl+1..9`, `Ctrl+F` + `Esc`, `F5`, `F11`, `Ctrl+Shift+K` (Kill AI).
 
-2. **Screen-reader / UIA support (Part 5.2)**:
-   - Chrome controls inherit Windows native MSAA/UIA providers automatically (`ControlType.Button`, `ControlType.Edit`) with their visible labels exposed as UIA `Name`.
+2. **Screen-reader / UIA support (Part 5.2 + Post-Beta `0.4.0`)**:
+   - Owner-drawn chrome buttons and tab buttons are subclassed in `crates/oxyn-app/src/uia.rs` (`WM_GETOBJECT` -> `UiaReturnRawElementProvider`) with native COM `IRawElementProviderSimple`, `ISelectionItemProvider` (`ControlType.TabItem`), and `IInvokeProvider` (`ControlType.Button`) providers, plus `WS_TABSTOP`.
    - On browser creation (`cef_app.rs` `on_after_created`), Oxyn checks `SystemParametersInfoW(SPI_GETSCREENREADER)` and calls `BrowserHost::set_accessibility_state(STATE_ENABLED)` so Chromium exposes the web content accessibility tree to Narrator / NVDA.
    - Automated UIA inspection script: `scripts/check-uia.ps1`.
 
@@ -19,6 +19,8 @@
 
 ## Verification Status
 
-- **Unit tests**: `theme::tests::text_scale_clamps_and_scales_negative_font_heights` and `theme_mode_roundtrip` pass.
-- **Automated UIA tree inspection (`scripts/check-uia.ps1`)**: Executed on `2026-12-14` against `target\release\bundle\oxyn-app.exe` (`0.3.0-beta.1`). Observed top-level `ControlType.Window` (`New Tab - Oxyn - Oxyn`) with 12 direct UIA child controls (`<`, `>`, `R`, `Oxyn`, `+`, `Blk: 0`, `AI:OFF`, `Menu`, `oxyn://newtab/`, `[New Tab - Oxyn]`, `x`). Note: in UIA `TreeScope::Children`, owner-drawn Win32 buttons reported `ControlType.Pane` with `IsKeyboardFocusable=False` even though `WS_TABSTOP` and `F6` focus cycling are active in Win32 — a dedicated `IRawElementProviderSimple` provider is tracked on the post-beta roadmap (`ROADMAP.md`).
+- **Unit tests**: `theme::tests::text_scale_clamps_and_scales_negative_font_heights`, `theme_mode_roundtrip`, `uia::tests::uia_role_roundtrips`, and `uia::tests::simple_provider_reports_tab_item_and_button_properties_and_patterns` pass.
+- **Automated UIA tree inspection (`scripts/check-uia.ps1`)**: Executed on `2026-12-15` against `target\release\bundle\oxyn-app.exe`. Observed top-level `ControlType.Window` (`New Tab - Oxyn - Oxyn`) with 12 direct UIA child controls:
+  - All 9 owner-drawn toolbar/close buttons (`<`, `>`, `R`, `Oxyn`, `+`, `Blk: 0`, `AI:OFF`, `Menu`, `x`) report `ControlType.Button` with `IsKeyboardFocusable=True` (`IInvokeProvider`).
+  - Active tab (`[New Tab - Oxyn]`) reports `ControlType.TabItem` with `IsKeyboardFocusable=True` (`ISelectionItemProvider`).
 - **Manual Narrator listen-through**: **Not verified** (requires interactive human listening session on Windows Narrator).

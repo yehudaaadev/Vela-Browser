@@ -22,6 +22,8 @@ oxyn-adblock = { path = "../oxyn-adblock" }
 oxyn-agent = { path = "../oxyn-agent" }
 oxyn-core = { path = "../oxyn-core" }
 oxyn-tabs = { path = "../oxyn-tabs" }
+ring.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 

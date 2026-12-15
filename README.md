@@ -1,6 +1,6 @@
 # Oxyn Browser
 
-> **Status: beta (`0.3.0-beta.1`)** — Windows `x86_64` only, unsigned local builds. See [docs/known-issues.md](docs/known-issues.md) for current limitations and unverified items before daily-driving.
+> **Status: `0.4.0` (Windows `x86_64`)** — unsigned local builds. See [docs/known-issues.md](docs/known-issues.md) for current limitations and unverified items before daily-driving.
 
 Oxyn is an ad-free, memory-efficient, privacy-focused, agent-ready desktop web browser written in Rust on top of
 the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-apps/cef-rs).
@@ -14,7 +14,7 @@ the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-ap
 - [docs/accessibility-report.md](docs/accessibility-report.md) — keyboard focus, UIA, High Contrast, and Narrator limitations
 - [docs/known-issues.md](docs/known-issues.md), [ROADMAP.md](ROADMAP.md), and [docs/release-checklist.md](docs/release-checklist.md)
 
-Stage 4–5 adds daily-driver browsing (bookmarks + HTML import, local history, downloads manager, Find in page, session restore, shortcuts, permissions, context menu), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), stability & security hardening (atomic writes, `--safe-mode`, per-tab renderer crash isolation, local crash reports, hard agent isolation from `oxyn://` and private windows, clippy-clean CI + `cargo-audit` + parser fuzzing), performance work (async adblock init, per-host cosmetic CSS cache, memory-pressure-aware sleeping), accessibility & polish (`F6` focus cycling, `ODS_FOCUS` focus rings, Windows High Contrast & text scaling, first-run welcome with neutral search choice, EN/ID string externalization), and agent task sessions (`task.start`/`task.status`/`task.end`, scoped domains, loop protection, Pause/Stop, `page.get_text` + `page.find`).
+Stage 4–5 and post-beta (`0.4.0` dev) add daily-driver browsing (bookmarks + HTML import, local history, downloads manager, Find in page, session restore, shortcuts, permissions, context menu), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), stability & security hardening (atomic writes, `--safe-mode`, per-tab renderer crash isolation, local crash reports, hard agent isolation from `oxyn://` and private windows, clippy-clean CI + `cargo-audit` + nightly `cargo-fuzz` CI, Ed25519 + `WinVerifyTrust` signed update verification), performance work (async adblock init, per-host cosmetic CSS cache, memory-pressure-aware sleeping), accessibility & polish (`F6` focus cycling, `ODS_FOCUS` focus rings, native Win32 UIA `TabItem`/`Button` providers, Windows High Contrast & text scaling, first-run welcome with neutral search choice, full EN/ID i18n across internal pages and chrome menu), and agent task sessions (`task.start`/`task.status`/`task.end`, scoped domains, loop protection, Pause/Stop, `page.get_text` + `page.find`).
 
 ## Current Features (Stages 1–3)
 

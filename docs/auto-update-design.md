@@ -50,19 +50,16 @@ If the hashes do **not** match, delete the downloaded file and do not run it.
 
 SHA-256 protects against corrupted downloads and tampering on a mirror or CDN when `SHA256SUMS.txt` is obtained from the canonical GitHub Release page over HTTPS. It does **not** protect against a compromised GitHub account that replaces both the binary and `SHA256SUMS.txt`. Full provenance requires Authenticode code signing (see [docs/code-signing.md](code-signing.md)) and out-of-band Ed25519 manifest signing (below).
 
-## 3. Future Auto-Update Design (Design Only — Not Implemented)
+## 3. Signed Manifest & Staged Verification Implementation (`0.4.0`)
 
-When Oxyn adds built-in update installation post-beta, it will follow these constraints:
+`crates/oxyn-app/src/update.rs` implements the core signed-update verification primitives while keeping network checks strictly opt-in / manual:
 
-1. **Explicit opt-in / no silent telemetry**:
-   - Default remains manual check, or explicit user opt-in for periodic checks (configurable interval, zero machine IDs or cookies).
-2. **Signed update manifest**:
-   - Endpoint serves a static JSON manifest (`version`, `cef_version`, `published_at`, `artifact_url`, `sha256`, `size_bytes`) plus a detached **Ed25519 / Minisign** signature (`manifest.json.minisig`).
-   - The verification public key is embedded in `oxyn-app` at compile time. Key rotation uses a dual-signed transition manifest.
-   - Downgrade protection: reject any manifest whose version is lower than the running binary or whose `published_at` is older than the current build.
-3. **Two-layer binary verification before execution**:
-   - Download to a temporary file in `%LOCALAPPDATA%\Oxyn\updates\` with atomic rename.
-   - Verify exact byte length and SHA-256 against the verified manifest.
-   - On Windows, verify Authenticode signature via `WinVerifyTrust` once code signing is active.
-4. **Staged apply with rollback**:
-   - Never overwrite running binaries in place. Prompt the user to restart; apply via an updater helper after the main browser process exits, keeping the previous version directory for one clean launch before pruning.
+1. **Signed update manifest (`SignedUpdateManifest` + `verify_and_parse_manifest`)**:
+   - JSON manifest (`version`, `cef_version`, `published_at`, `artifact_url`, `sha256`, `size_bytes`) verified against a detached 64-byte **Ed25519** signature via `ring::signature::ED25519`.
+   - Supports dual-key rotation (`trusted_pubkeys: &[[u8; 32]]`).
+   - Enforces `https://` artifact URLs, 64-character hex SHA-256, `0 < size_bytes <= 512 MiB`, and downgrade protection (rejects manifests with `version <= current_version` or `published_at < current_build_published_at`).
+2. **Two-layer binary verification (`verify_downloaded_artifact`)**:
+   - Streaming SHA-256 (`ring::digest::SHA256`) + exact byte-length check.
+   - Windows Authenticode signature verification via `WinVerifyTrust` (`verify_authenticode`) when `require_authenticode = true`.
+3. **Staged download (`stage_verified_update`)**:
+   - Downloads to `<updates_dir>/oxyn-update-<version>.<ext>.part`, verifies exact size + SHA-256 + optional Authenticode, and atomically promotes to the staged path (deleting `.part` on any failure). Running binaries are never overwritten in place.

@@ -864,7 +864,7 @@ pub fn sync_tab_bar() {
                 0,
                 btn_class.as_ptr(),
                 label_w.as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
                 x,
                 4,
                 select_w,
@@ -880,7 +880,7 @@ pub fn sync_tab_bar() {
                 0,
                 btn_class.as_ptr(),
                 close_w_str.as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
                 x + select_w,
                 4,
                 close_w,
@@ -891,6 +891,9 @@ pub fn sync_tab_bar() {
                 ptr::null(),
             )
         };
+
+        crate::uia::attach_tab_item(select_btn, is_active);
+        crate::uia::attach_button(close_btn);
 
         unsafe {
             if font != 0 {
@@ -1384,7 +1387,7 @@ fn create_toolbar_controls(parent: HWND) {
                 0,
                 btn_class.as_ptr(),
                 label.as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
                 0,
                 0,
                 32,
@@ -1400,6 +1403,7 @@ fn create_toolbar_controls(parent: HWND) {
                 SendMessageW(btn, WM_SETFONT, font as WPARAM, 1);
             }
         }
+        crate::uia::attach_button(btn);
         btn
     };
 
@@ -1810,7 +1814,7 @@ pub fn refresh_theme_ui() {
 }
 
 fn show_main_menu(parent: HWND) {
-    let (menu_btn, agent_on, is_pinned, is_ai_tab, sandbox_on) = tabs::with_state(|s| {
+    let (menu_btn, agent_on, is_pinned, is_ai_tab, sandbox_on, locale) = tabs::with_state(|s| {
         let active_id = s.manager.active_tab();
         let pinned = active_id
             .and_then(|id| s.manager.get(id))
@@ -1824,8 +1828,10 @@ fn show_main_menu(parent: HWND) {
             pinned,
             ai_tab,
             s.sandbox_active,
+            s.config.locale.clone(),
         )
     });
+    let tr = crate::i18n::strings_for_code(&locale);
 
     unsafe {
         let hmenu = CreatePopupMenu();
@@ -1836,56 +1842,56 @@ fn show_main_menu(parent: HWND) {
             let w = to_wide(label);
             AppendMenuW(hmenu, MF_STRING, id as usize, w.as_ptr());
         };
-        add_item(ID_MENU_NEWTAB, "New Tab\tCtrl+T");
-        add_item(ID_MENU_PRIVATE, "New Private Window\tCtrl+Shift+N");
-        add_item(ID_MENU_BOOKMARK_PAGE, "Bookmark This Page\tCtrl+D");
+        add_item(ID_MENU_NEWTAB, tr.menu_new_tab);
+        add_item(ID_MENU_PRIVATE, tr.menu_new_private);
+        add_item(ID_MENU_BOOKMARK_PAGE, tr.menu_bookmark_page);
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
-        add_item(ID_MENU_BOOKMARKS, "Bookmarks");
-        add_item(ID_MENU_HISTORY, "History");
-        add_item(ID_MENU_DOWNLOADS, "Downloads");
+        add_item(ID_MENU_BOOKMARKS, tr.nav_bookmarks);
+        add_item(ID_MENU_HISTORY, tr.nav_history);
+        add_item(ID_MENU_DOWNLOADS, tr.nav_downloads);
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
         add_item(
             ID_BTN_PIN,
             if is_pinned {
-                "Unpin Tab\tCtrl+Shift+P"
+                tr.menu_unpin_tab
             } else {
-                "Pin Tab\tCtrl+Shift+P"
+                tr.menu_pin_tab
             },
         );
         add_item(
             ID_BTN_SHARE_AI,
             if is_ai_tab {
-                "Unshare Tab from AI"
+                tr.menu_unshare_ai
             } else {
-                "Share Tab with AI"
+                tr.menu_share_ai
             },
         );
         if agent_on {
-            add_item(ID_BTN_COPY_TOKEN, "Copy Agent Token (30s auto-clear)");
+            add_item(ID_BTN_COPY_TOKEN, tr.menu_copy_token);
             let paused = tabs::is_agent_task_paused();
             add_item(
                 ID_MENU_AGENT_PAUSE,
                 if paused {
-                    "Resume AI Task"
+                    tr.menu_resume_ai
                 } else {
-                    "Pause AI Task"
+                    tr.menu_pause_ai
                 },
             );
-            add_item(ID_MENU_AGENT_STOP, "Stop AI Task");
+            add_item(ID_MENU_AGENT_STOP, tr.menu_stop_ai);
         }
-        add_item(ID_BTN_AUDIT, "Agent Audit Log");
+        add_item(ID_BTN_AUDIT, tr.menu_audit_log);
         add_item(
             ID_BTN_SANDBOX,
             if sandbox_on {
-                "Sandbox: ACTIVE"
+                tr.sandbox_active
             } else {
-                "Sandbox: OFF"
+                tr.sandbox_off
             },
         );
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
-        add_item(ID_BTN_SETTINGS, "Settings");
-        add_item(ID_MENU_ABOUT, "About Oxyn");
-        add_item(ID_MENU_CRASH_DIR, "Open Crash Folder (local reports only)");
+        add_item(ID_BTN_SETTINGS, tr.nav_settings);
+        add_item(ID_MENU_ABOUT, tr.menu_about);
+        add_item(ID_MENU_CRASH_DIR, tr.menu_crash_folder);
 
         let mut pt = POINT { x: 0, y: 0 };
         if !menu_btn.is_null() {

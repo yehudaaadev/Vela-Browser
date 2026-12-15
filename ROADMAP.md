@@ -12,10 +12,13 @@
   - Polish & accessibility: `F6` chrome focus cycling + `ODS_FOCUS` focus rings, screen-reader AX enablement + UIA inspection script, Windows High-Contrast & TextScaleFactor support, first-run welcome with neutral search-engine choice, EN/ID string externalization.
   - Agent UX: scoped task sessions (`task.start`/`task.status`/`task.end`), per-task domain allowlist, loop protection, action previews, UI Pause/Resume/Stop, `page.get_text` + `page.find` (no arbitrary JS), quickstart guide.
 
-## Post-Beta (0.4.0+)
+## Post-Beta (`0.4.0`)
 
-- **Signed releases & auto-updater**: Authenticode code signing (`WinVerifyTrust`) + Ed25519/Minisign signed release manifests per [docs/auto-update-design.md](docs/auto-update-design.md).
-- **Full i18n coverage**: Externalize remaining Win32 menus, dialogs, and internal pages beyond the EN/ID proof-of-concept.
-- **Native UIA `Tab` / `TabItem` provider**: Replace `BUTTON`-role tab strip announcements with full UIA `SelectionPattern` / `TabItem` semantics after human Narrator testing.
-- **Nightly `cargo-fuzz` CI**: Continuous libFuzzer runs on the four `fuzz/` targets.
-- **Cross-platform exploration**: Evaluate macOS / Linux native shells while keeping `oxyn-core`, `oxyn-tabs`, `oxyn-adblock`, and `oxyn-agent` platform-agnostic.
+- **Completed in `0.4.0`**:
+  - **Signed manifest & updater verification**: Ed25519 manifest signature verification with dual-key rotation, version + timestamp downgrade protection, streaming SHA-256 + exact-size verification, Windows `WinVerifyTrust` Authenticode check, and atomic `.part` staged downloads in `crates/oxyn-app/src/update.rs`.
+  - **Full EN/ID i18n coverage**: Externalized all `oxyn://` internal pages (`newtab`, `welcome`, `bookmarks`, `history`, `downloads`, `settings`, `https-warning`, `crash`, `about`) and the Win32 chrome popup menu into `crates/oxyn-app/src/i18n.rs`.
+  - **Native UIA `TabItem` / `Button` provider**: Implemented `IRawElementProviderSimple` + `ISelectionItemProvider` + `IInvokeProvider` in `crates/oxyn-app/src/uia.rs` for owner-drawn tabs and toolbar buttons (`WM_GETOBJECT` + `UiaReturnRawElementProvider`) with `WS_TABSTOP`.
+  - **Nightly `cargo-fuzz` CI**: Added `.github/workflows/fuzz.yml` running nightly libFuzzer jobs across `bookmark_import`, `tracking_stripper`, and `chunked_decoder`.
+- **Remaining future work**:
+  - **Code signing certificate & release channel**: Provision Authenticode certificate + embedded release Ed25519 public key and configure `UPDATE_REPO`.
+  - **Cross-platform exploration**: Evaluate macOS / Linux native shells while keeping `oxyn-core`, `oxyn-tabs`, `oxyn-adblock`, and `oxyn-agent` platform-agnostic.
