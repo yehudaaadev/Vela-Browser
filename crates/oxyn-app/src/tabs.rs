@@ -2,7 +2,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
@@ -162,6 +162,55 @@ pub fn with_state_mut<R>(f: impl FnOnce(&mut BrowserState) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+#[derive(Debug, Clone)]
+pub struct SharedUiSnapshot {
+    pub is_dark: bool,
+    pub sandbox_active: bool,
+    pub agent_on: bool,
+    pub safe_mode: bool,
+    pub locale: String,
+}
+
+impl Default for SharedUiSnapshot {
+    fn default() -> Self {
+        Self {
+            is_dark: crate::theme::ThemeMode::System.is_dark(),
+            sandbox_active: false,
+            agent_on: false,
+            safe_mode: false,
+            locale: "en".to_string(),
+        }
+    }
+}
+
+static SHARED_UI_SNAPSHOT: OnceLock<RwLock<SharedUiSnapshot>> = OnceLock::new();
+
+fn shared_ui_lock() -> &'static RwLock<SharedUiSnapshot> {
+    SHARED_UI_SNAPSHOT.get_or_init(|| RwLock::new(SharedUiSnapshot::default()))
+}
+
+/// Thread-safe snapshot for CEF IO-thread scheme handlers (`scheme.rs`).
+pub fn shared_ui_snapshot() -> SharedUiSnapshot {
+    shared_ui_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Pushes current UI-thread state into the cross-thread snapshot read by `scheme.rs`.
+pub fn sync_shared_ui_snapshot() {
+    let snap = with_state(|s| SharedUiSnapshot {
+        is_dark: s.config.theme.is_dark(),
+        sandbox_active: s.sandbox_active,
+        agent_on: s.agent_handle.is_some(),
+        safe_mode: s.config.safe_mode,
+        locale: s.config.locale.clone(),
+    });
+    if let Ok(mut g) = shared_ui_lock().write() {
+        *g = snap;
+    }
+}
+
 pub fn init_config(cfg: AppConfig) {
     let bookmarks = BookmarksStore::load(&config::bookmarks_path());
     let mut history = if cfg.private_window {
@@ -181,14 +230,16 @@ pub fn init_config(cfg: AppConfig) {
         s.permissions = permissions;
         s.https_first = https_first;
     });
+    sync_shared_ui_snapshot();
 }
 
 pub fn set_sandbox_active(active: bool) {
     with_state_mut(|s| s.sandbox_active = active);
+    sync_shared_ui_snapshot();
 }
 
 pub fn is_sandbox_active() -> bool {
-    with_state(|s| s.sandbox_active)
+    shared_ui_snapshot().sandbox_active
 }
 
 pub fn open_startup_tabs() {

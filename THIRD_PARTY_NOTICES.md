@@ -58,3 +58,9 @@ Oxyn builds on the following third-party open-source components (audited via `ca
 
 - Licenses: MIT / Apache-2.0
 - Usage: Localhost-only HTTP transport, async runtime, JSON-RPC schema/serialization, and cryptographic session token generation (`oxyn-agent`).
+
+## Lucide Icons
+
+- Repository: <https://github.com/lucide-icons/lucide>
+- License: ISC
+- Usage: Vector icon geometry (`crates/oxyn-app/src/icons.rs`) rendered in the native Win32 chrome and `oxyn://` internal pages.

@@ -275,11 +275,12 @@ fn route_oxyn_request(
         }
     }
 
-    let is_dark = tabs::with_state(|s| s.config.theme.is_dark());
-    let sandbox_active = tabs::is_sandbox_active();
-    let agent_on = tabs::with_state(|s| s.agent_handle.is_some());
-    let safe_mode = tabs::with_state(|s| s.config.safe_mode);
-    let locale = tabs::with_state(|s| s.config.locale.clone());
+    let snap = tabs::shared_ui_snapshot();
+    let is_dark = snap.is_dark;
+    let sandbox_active = snap.sandbox_active;
+    let agent_on = snap.agent_on;
+    let safe_mode = snap.safe_mode;
+    let locale = snap.locale;
 
     match path {
         "" | "newtab" => (

@@ -20,10 +20,15 @@ use windows_sys::Win32::UI::Accessibility::{
     UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
     UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
 };
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, CallWindowProcW, GWLP_USERDATA, GWLP_WNDPROC, GetDlgCtrlID, GetParent,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, PostMessageW, SetWindowLongPtrW,
-    WM_COMMAND, WM_GETOBJECT, WNDPROC,
+    WM_COMMAND, WM_GETOBJECT, WM_MOUSEMOVE, WNDPROC,
 };
 use windows_sys::core::{GUID, HRESULT};
 
@@ -115,6 +120,13 @@ impl UiaRole {
 }
 
 static ORIGINAL_BTN_PROC: AtomicIsize = AtomicIsize::new(0);
+static HOVERED_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Returns `true` when the mouse pointer is currently over `hwnd`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn is_hovered(hwnd: HWND) -> bool {
+    !hwnd.is_null() && HOVERED_HWND.load(Ordering::Acquire) == (hwnd as isize)
+}
 
 /// Subclasses an owner-drawn Win32 `BUTTON` to expose `ControlType.Button` + `InvokePattern`.
 pub fn attach_button(hwnd: HWND) {
@@ -150,7 +162,35 @@ unsafe extern "system" fn uia_button_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_GETOBJECT && (lparam as i32) == UiaRootObjectId {
+    if msg == WM_MOUSEMOVE {
+        let cur = hwnd as isize;
+        let prev = HOVERED_HWND.swap(cur, Ordering::AcqRel);
+        if prev != cur {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                TrackMouseEvent(&mut tme);
+                if prev != 0 {
+                    InvalidateRect(prev as HWND, ptr::null(), 0);
+                }
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+        }
+    } else if msg == WM_MOUSELEAVE {
+        let cur = hwnd as isize;
+        if HOVERED_HWND
+            .compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            unsafe {
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+        }
+    } else if msg == WM_GETOBJECT && (lparam as i32) == UiaRootObjectId {
         let raw_role = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         if let Some(role) = UiaRole::decode(raw_role) {
             let provider = SimpleControlProvider::new_raw(hwnd, role);

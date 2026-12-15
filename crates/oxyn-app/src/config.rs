@@ -368,7 +368,7 @@ pub fn save_persisted_config(path: &std::path::Path, cfg: &PersistedConfig) {
 
 pub fn parse_config_toml(input: &str) -> PersistedConfig {
     let mut cfg = PersistedConfig::default();
-    for raw_line in input.lines() {
+    for raw_line in input.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;

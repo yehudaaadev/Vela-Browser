@@ -12,11 +12,11 @@ use cef::Rect;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-        DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-        DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect, FrameRect, HBRUSH, HDC,
-        InvalidateRect, OUT_DEFAULT_PRECIS, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-        TRANSPARENT,
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreatePen,
+        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+        DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect,
+        FrameRect, HBRUSH, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect,
+        SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
     },
     System::{
         DataExchange::{
@@ -28,7 +28,8 @@ use windows_sys::Win32::{
     UI::{
         Controls::{
             BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, EM_SETSEL, ODS_DISABLED, ODS_FOCUS,
-            ODS_SELECTED,
+            ODS_SELECTED, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTTOOLINFOW, TTS_ALWAYSTIP,
+            TTS_NOPREFIX,
         },
         Input::KeyboardAndMouse::{
             EnableWindow, GetFocus, GetKeyState, SetFocus, VK_0, VK_1, VK_9, VK_A, VK_ADD,
@@ -63,8 +64,8 @@ use crate::{
     tabs::{self, TabId, TabSleepState, TabStripWidgets},
 };
 
-const TAB_BAR_HEIGHT: i32 = 32;
-const NAV_BAR_HEIGHT: i32 = 36;
+const TAB_BAR_HEIGHT: i32 = crate::tokens::TAB_BAR_HEIGHT_96;
+const NAV_BAR_HEIGHT: i32 = crate::tokens::NAV_BAR_HEIGHT_96;
 pub const CHROME_HEIGHT: i32 = TAB_BAR_HEIGHT + NAV_BAR_HEIGHT;
 
 const ID_BTN_BACK: u16 = 1001;
@@ -101,7 +102,7 @@ const ID_FIND_CLOSE: u16 = 1204;
 
 const ID_STALE_ABOUT: u16 = 1210;
 const ID_STALE_DISMISS: u16 = 1211;
-const STALE_BANNER_HEIGHT: i32 = 28;
+const STALE_BANNER_HEIGHT: i32 = crate::tokens::STALE_BANNER_HEIGHT_96;
 
 thread_local! {
     static FIND_BAR_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -932,28 +933,16 @@ pub fn sync_tab_bar() {
 
 fn format_tab_label(
     title: &str,
-    is_active: bool,
-    is_pinned: bool,
-    is_slept: bool,
-    is_ai: bool,
+    _is_active: bool,
+    _is_pinned: bool,
+    _is_slept: bool,
+    _is_ai: bool,
 ) -> String {
     let trimmed = title.trim();
-    let base = if trimmed.is_empty() { "New Tab" } else { trimmed };
-    let truncated: String = base.chars().take(16).collect();
-    let mut prefix = String::new();
-    if is_ai {
-        prefix.push_str("[AI] ");
-    }
-    if is_pinned {
-        prefix.push_str("* ");
-    } else if is_slept {
-        prefix.push_str("(z) ");
-    }
-    let body = format!("{prefix}{truncated}");
-    if is_active {
-        format!("[{body}]")
+    if trimmed.is_empty() {
+        "New Tab".to_string()
     } else {
-        body
+        trimmed.chars().take(48).collect()
     }
 }
 
@@ -1005,19 +994,19 @@ fn layout_chrome_and_browser() {
     let width = (rc.right - rc.left).max(460);
     let height = (rc.bottom - rc.top).max(CHROME_HEIGHT + 1);
 
-    let nav_y = TAB_BAR_HEIGHT + 4;
-    let nav_h = NAV_BAR_HEIGHT - 8;
-    let btn_w = 30;
-    let sec_w = 54;
-    let shield_w = 72;
-    let agent_w = 64;
-    let menu_w = 48;
+    let nav_y = TAB_BAR_HEIGHT + 5;
+    let nav_h = NAV_BAR_HEIGHT - 10;
+    let btn_w = 32;
+    let sec_w = 32;
+    let shield_w = 48;
+    let agent_w = 36;
+    let menu_w = 32;
     let gap = 4;
-    let mut x = 6;
+    let mut x = 8;
 
     let left_w = (btn_w + gap) * 3 + sec_w + gap + 2;
-    let right_controls_w = shield_w + gap + agent_w + gap + menu_w + 8;
-    let addr_w = (width - (x + left_w) - right_controls_w - gap).max(80);
+    let right_controls_w = shield_w + gap + agent_w + gap + menu_w + 10;
+    let addr_w = (width - (x + left_w) - right_controls_w - gap).max(120);
 
     unsafe {
         if !back.is_null() {
@@ -1409,14 +1398,55 @@ fn create_toolbar_controls(parent: HWND) {
         btn
     };
 
-    let back = create_btn("<", ID_BTN_BACK);
-    let forward = create_btn(">", ID_BTN_FORWARD);
-    let reload = create_btn("R", ID_BTN_RELOAD);
-    let security = create_btn("Oxyn", ID_BTN_SECURITY);
-    let new_tab = create_btn("+", ID_BTN_NEW_TAB);
-    let shield = create_btn("Blk: 0", ID_BTN_SHIELD);
-    let agent = create_btn("AI:OFF", ID_BTN_AGENT);
+    let back = create_btn("Back", ID_BTN_BACK);
+    let forward = create_btn("Forward", ID_BTN_FORWARD);
+    let reload = create_btn("Reload", ID_BTN_RELOAD);
+    let security = create_btn("Site security", ID_BTN_SECURITY);
+    let new_tab = create_btn("New Tab", ID_BTN_NEW_TAB);
+    let shield = create_btn("Tracker shield", ID_BTN_SHIELD);
+    let agent = create_btn("AI Agent", ID_BTN_AGENT);
     let menu = create_btn("Menu", ID_BTN_MENU);
+
+    let tt_class = to_wide("tooltips_class32");
+    let tooltip = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST,
+            tt_class.as_ptr(),
+            ptr::null(),
+            WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            parent,
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        )
+    };
+    if !tooltip.is_null() {
+        for (ctrl, tip) in [
+            (back, "Back (Alt+Left)"),
+            (forward, "Forward (Alt+Right)"),
+            (reload, "Reload (F5)"),
+            (security, "Connection security"),
+            (new_tab, "New Tab (Ctrl+T)"),
+            (shield, "Tracker shield (click to toggle site)"),
+            (agent, "AI Agent (click to toggle / Kill Switch Ctrl+Shift+K)"),
+            (menu, "Menu"),
+        ] {
+            let mut tip_w = to_wide(tip);
+            let mut ti: TTTOOLINFOW = unsafe { std::mem::zeroed() };
+            ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = parent;
+            ti.uId = ctrl as usize;
+            ti.lpszText = tip_w.as_mut_ptr();
+            unsafe {
+                SendMessageW(tooltip, TTM_ADDTOOLW, 0, (&ti as *const TTTOOLINFOW) as LPARAM);
+            }
+        }
+    }
 
     let empty = to_wide("");
     let address = unsafe {
@@ -1777,6 +1807,7 @@ fn current_palette() -> crate::theme::ThemePalette {
 }
 
 pub fn refresh_theme_ui() {
+    tabs::sync_shared_ui_snapshot();
     tabs::with_state(|s| {
         if !s.main_hwnd.is_null() {
             crate::theme::apply_window_titlebar_theme(s.main_hwnd, s.config.theme.is_dark());
@@ -2005,88 +2036,224 @@ fn draw_owner_control(dis: &DRAWITEMSTRUCT) -> bool {
     draw_owner_toolbar_button(dis, ctl_id)
 }
 
+fn draw_rounded_surface(hdc: HDC, rc: &RECT, bg: u32, border: u32, radius_px: i32) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, border);
+        let brush = CreateSolidBrush(bg);
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, brush);
+        let d = (radius_px * 2).max(2);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, d, d);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(brush);
+        DeleteObject(pen);
+    }
+}
+
 fn draw_owner_toolbar_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
+    use crate::icons::{Icon, draw_icon_gdi};
+
     let pal = current_palette();
     let font = tabs::with_state(|s| s.toolbar.font);
     let is_disabled = (dis.itemState & ODS_DISABLED) != 0;
     let is_pressed = (dis.itemState & ODS_SELECTED) != 0;
+    let is_hovered = crate::uia::is_hovered(dis.hwndItem);
     let agent_on = tabs::is_agent_running();
+    let is_close_btn = (ID_TAB_CLOSE_BASE..ID_TAB_CLOSE_BASE + TAB_ID_STRIDE).contains(&ctl_id);
 
     let text = read_window_text(dis.hwndItem);
-    let (bg_color, border_color, text_color) = if ctl_id == ID_BTN_AGENT && agent_on {
-        (
-            if is_pressed { pal.border } else { pal.danger },
-            pal.danger,
-            pal.text_on_accent,
-        )
+    let (bg_color, border_color, fg_color) = if ctl_id == ID_BTN_AGENT && agent_on {
+        let active_bg = if is_pressed {
+            pal.border_active
+        } else {
+            pal.danger
+        };
+        (active_bg, pal.danger, pal.text_on_accent)
     } else if ctl_id == ID_BTN_SECURITY {
         let sec_col = match text.as_str() {
             "HTTPS" => pal.success,
             "HTTP" => pal.warning,
             _ => pal.accent,
         };
-        (pal.bg_toolbar_btn, sec_col, sec_col)
-    } else if (ID_TAB_CLOSE_BASE..ID_TAB_CLOSE_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+        let bg = if is_pressed {
+            pal.bg_toolbar_btn_pressed
+        } else if is_hovered {
+            pal.bg_toolbar_btn_hover
+        } else {
+            pal.bg_chrome
+        };
+        (bg, bg, sec_col)
+    } else if is_close_btn {
+        let bg = if is_pressed {
+            pal.bg_toolbar_btn_pressed
+        } else if is_hovered {
+            pal.bg_toolbar_btn_hover
+        } else {
+            pal.bg_chrome
+        };
         (
-            if is_pressed {
-                pal.bg_toolbar_btn_pressed
+            bg,
+            bg,
+            if is_hovered {
+                pal.text_primary
             } else {
-                pal.bg_tab_inactive
+                pal.text_muted
             },
-            pal.border,
-            pal.text_muted,
         )
     } else {
-        (
-            if is_pressed {
-                pal.bg_toolbar_btn_pressed
-            } else {
-                pal.bg_toolbar_btn
-            },
-            pal.border,
-            if is_disabled {
+        let bg = if is_pressed {
+            pal.bg_toolbar_btn_pressed
+        } else if is_hovered {
+            pal.bg_toolbar_btn_hover
+        } else {
+            pal.bg_chrome
+        };
+        let border = if is_hovered || is_pressed {
+            pal.border
+        } else {
+            pal.bg_chrome
+        };
+        let fg = if is_disabled {
+            pal.text_muted
+        } else if ctl_id == ID_BTN_SHIELD {
+            if text.starts_with("Off") {
                 pal.text_muted
             } else {
-                pal.text_primary
-            },
-        )
+                pal.success
+            }
+        } else {
+            pal.text_primary
+        };
+        (bg, border, fg)
     };
 
     unsafe {
-        let bg_brush = CreateSolidBrush(bg_color);
-        let border_brush = CreateSolidBrush(border_color);
-        FillRect(dis.hDC, &dis.rcItem, bg_brush);
-        FrameRect(dis.hDC, &dis.rcItem, border_brush);
-        if (dis.itemState & ODS_FOCUS) != 0 {
-            draw_focus_ring(dis.hDC, &dis.rcItem, pal.border_active);
-        }
+        let chrome_brush = CreateSolidBrush(pal.bg_chrome);
+        FillRect(dis.hDC, &dis.rcItem, chrome_brush);
+        DeleteObject(chrome_brush);
+    }
 
-        let mut label_w = to_wide(&text);
-        let mut text_rc = dis.rcItem;
-        let old_font = if font != 0 {
-            SelectObject(dis.hDC, font as *mut _)
-        } else {
-            ptr::null_mut()
-        };
-        SetBkMode(dis.hDC, TRANSPARENT as i32);
-        SetTextColor(dis.hDC, text_color);
-        DrawTextW(
-            dis.hDC,
-            label_w.as_mut_ptr(),
-            (label_w.len().saturating_sub(1)) as i32,
-            &mut text_rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        if !old_font.is_null() {
-            SelectObject(dis.hDC, old_font);
+    let inner = RECT {
+        left: dis.rcItem.left + 1,
+        top: dis.rcItem.top + 1,
+        right: (dis.rcItem.right - 1).max(dis.rcItem.left + 2),
+        bottom: (dis.rcItem.bottom - 1).max(dis.rcItem.top + 2),
+    };
+    draw_rounded_surface(
+        dis.hDC,
+        &inner,
+        bg_color,
+        border_color,
+        crate::tokens::RADIUS_MD,
+    );
+
+    if (dis.itemState & ODS_FOCUS) != 0 {
+        draw_focus_ring(dis.hDC, &dis.rcItem, pal.border_active);
+    }
+
+    let icon_opt = if is_close_btn {
+        Some(Icon::Close)
+    } else {
+        match ctl_id {
+            ID_BTN_BACK => Some(Icon::ArrowLeft),
+            ID_BTN_FORWARD => Some(Icon::ArrowRight),
+            ID_BTN_RELOAD => Some(Icon::RotateCw),
+            ID_BTN_NEW_TAB => Some(Icon::Plus),
+            ID_BTN_MENU => Some(Icon::Menu),
+            ID_BTN_AGENT => Some(Icon::Bot),
+            ID_BTN_SECURITY => Some(match text.as_str() {
+                "HTTPS" => Icon::Lock,
+                "HTTP" => Icon::AlertTriangle,
+                _ => Icon::Home,
+            }),
+            ID_BTN_SHIELD => {
+                if text.starts_with("Off") {
+                    Some(Icon::ShieldOff)
+                } else {
+                    Some(Icon::ShieldCheck)
+                }
+            }
+            _ => None,
         }
-        DeleteObject(bg_brush);
-        DeleteObject(border_brush);
+    };
+
+    if ctl_id == ID_BTN_SHIELD {
+        let count_str: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+        let has_count = !count_str.is_empty() && count_str != "0";
+        let icon_rc = if has_count {
+            RECT {
+                left: inner.left + 2,
+                top: inner.top,
+                right: inner.left + 22,
+                bottom: inner.bottom,
+            }
+        } else {
+            inner
+        };
+        if let Some(ic) = icon_opt {
+            draw_icon_gdi(dis.hDC, &icon_rc, ic, fg_color, 15);
+        }
+        if has_count {
+            unsafe {
+                let mut cnt_w = to_wide(&count_str);
+                let mut cnt_rc = RECT {
+                    left: inner.left + 21,
+                    top: inner.top,
+                    right: inner.right - 2,
+                    bottom: inner.bottom,
+                };
+                let old_font = if font != 0 {
+                    SelectObject(dis.hDC, font as *mut _)
+                } else {
+                    ptr::null_mut()
+                };
+                SetBkMode(dis.hDC, TRANSPARENT as i32);
+                SetTextColor(dis.hDC, pal.text_primary);
+                DrawTextW(
+                    dis.hDC,
+                    cnt_w.as_mut_ptr(),
+                    (cnt_w.len().saturating_sub(1)) as i32,
+                    &mut cnt_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                if !old_font.is_null() {
+                    SelectObject(dis.hDC, old_font);
+                }
+            }
+        }
+    } else if let Some(ic) = icon_opt {
+        let sz = if is_close_btn { 12 } else { 16 };
+        draw_icon_gdi(dis.hDC, &inner, ic, fg_color, sz);
+    } else {
+        unsafe {
+            let mut label_w = to_wide(&text);
+            let mut text_rc = inner;
+            let old_font = if font != 0 {
+                SelectObject(dis.hDC, font as *mut _)
+            } else {
+                ptr::null_mut()
+            };
+            SetBkMode(dis.hDC, TRANSPARENT as i32);
+            SetTextColor(dis.hDC, fg_color);
+            DrawTextW(
+                dis.hDC,
+                label_w.as_mut_ptr(),
+                (label_w.len().saturating_sub(1)) as i32,
+                &mut text_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            if !old_font.is_null() {
+                SelectObject(dis.hDC, old_font);
+            }
+        }
     }
     true
 }
 
 fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
+    use crate::icons::{Icon, draw_icon_gdi};
+
     let idx = (ctl_id - ID_TAB_SELECT_BASE) as usize;
     let tab_info = tabs::with_state(|s| {
         let widget = s.tab_widgets.get(idx)?;
@@ -2099,6 +2266,7 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
             .unwrap_or((false, false));
         Some((
             tab.title.clone(),
+            tab.url.clone(),
             is_active,
             tab.pinned,
             tab.sleep_state == TabSleepState::Slept,
@@ -2107,26 +2275,32 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
             s.toolbar.font,
         ))
     });
-    let Some((title, is_active, is_pinned, is_slept, is_ai, is_loading, font)) = tab_info else {
+    let Some((title, url, is_active, is_pinned, is_slept, is_ai, is_loading, font)) = tab_info
+    else {
         return false;
     };
 
     let pal = current_palette();
+    let is_hovered = crate::uia::is_hovered(dis.hwndItem);
     let bg_color = if is_ai {
         pal.bg_tab_ai
-    } else if is_slept {
-        pal.bg_tab_slept
-    } else if is_pinned && !is_active {
-        pal.bg_tab_pinned
     } else if is_active {
         pal.bg_tab_active
+    } else if is_hovered {
+        pal.bg_toolbar_btn_hover
+    } else if is_slept {
+        pal.bg_tab_slept
+    } else if is_pinned {
+        pal.bg_tab_pinned
     } else {
         pal.bg_tab_inactive
     };
-    let border_color = if is_ai || is_active {
-        pal.border_active
-    } else {
+    let border_color = if is_ai {
+        pal.agent_accent
+    } else if is_active {
         pal.border
+    } else {
+        bg_color
     };
     let text_color = if is_slept {
         pal.text_muted
@@ -2135,65 +2309,94 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
     };
 
     unsafe {
-        let bg_brush = CreateSolidBrush(bg_color);
-        let border_brush = CreateSolidBrush(border_color);
-        FillRect(dis.hDC, &dis.rcItem, bg_brush);
-        FrameRect(dis.hDC, &dis.rcItem, border_brush);
-        if (dis.itemState & ODS_FOCUS) != 0 {
-            draw_focus_ring(dis.hDC, &dis.rcItem, pal.border_active);
-        }
+        let chrome_brush = CreateSolidBrush(pal.bg_chrome);
+        FillRect(dis.hDC, &dis.rcItem, chrome_brush);
+        DeleteObject(chrome_brush);
+    }
 
+    let inner = RECT {
+        left: dis.rcItem.left + 1,
+        top: dis.rcItem.top + 1,
+        right: (dis.rcItem.right - 1).max(dis.rcItem.left + 4),
+        bottom: (dis.rcItem.bottom - 1).max(dis.rcItem.top + 4),
+    };
+    draw_rounded_surface(
+        dis.hDC,
+        &inner,
+        bg_color,
+        border_color,
+        crate::tokens::RADIUS_MD,
+    );
+
+    if (dis.itemState & ODS_FOCUS) != 0 {
+        draw_focus_ring(dis.hDC, &dis.rcItem, pal.border_active);
+    }
+
+    unsafe {
         if is_ai {
             let accent = RECT {
-                left: dis.rcItem.left + 1,
-                top: dis.rcItem.top + 1,
-                right: (dis.rcItem.left + 5).min(dis.rcItem.right),
-                bottom: dis.rcItem.bottom - 1,
+                left: inner.left + 2,
+                top: inner.top + 5,
+                right: (inner.left + 5).min(inner.right),
+                bottom: (inner.bottom - 5).max(inner.top + 6),
             };
-            let ai_brush = CreateSolidBrush(pal.accent);
+            let ai_brush = CreateSolidBrush(pal.agent_accent);
             FillRect(dis.hDC, &accent, ai_brush);
             DeleteObject(ai_brush);
         }
-        if is_pinned {
-            let top_bar = RECT {
-                left: dis.rcItem.left + 1,
-                top: dis.rcItem.top + 1,
-                right: dis.rcItem.right - 1,
-                bottom: (dis.rcItem.top + 4).min(dis.rcItem.bottom),
-            };
-            let pin_brush = CreateSolidBrush(pal.warning);
-            FillRect(dis.hDC, &top_bar, pin_brush);
-            DeleteObject(pin_brush);
-        }
         if is_active {
             let bottom_bar = RECT {
-                left: dis.rcItem.left + 1,
-                top: (dis.rcItem.bottom - 3).max(dis.rcItem.top),
-                right: dis.rcItem.right - 1,
-                bottom: dis.rcItem.bottom - 1,
+                left: inner.left + 8,
+                top: (inner.bottom - 2).max(inner.top),
+                right: (inner.right - 8).max(inner.left + 10),
+                bottom: inner.bottom,
             };
-            let active_brush = CreateSolidBrush(if is_loading { pal.warning } else { pal.accent });
+            let active_brush = CreateSolidBrush(if is_ai {
+                pal.agent_accent
+            } else if is_loading {
+                pal.warning
+            } else {
+                pal.accent
+            });
             FillRect(dis.hDC, &bottom_bar, active_brush);
             DeleteObject(active_brush);
-        } else if is_loading {
-            let load_bar = RECT {
-                left: dis.rcItem.left + 1,
-                top: (dis.rcItem.bottom - 2).max(dis.rcItem.top),
-                right: dis.rcItem.right - 1,
-                bottom: dis.rcItem.bottom - 1,
-            };
-            let load_brush = CreateSolidBrush(pal.warning);
-            FillRect(dis.hDC, &load_bar, load_brush);
-            DeleteObject(load_brush);
         }
+    }
 
+    let (status_icon, icon_color) = if is_ai {
+        (Some(Icon::Bot), pal.agent_accent)
+    } else if is_loading {
+        (Some(Icon::RotateCw), pal.accent)
+    } else if is_pinned {
+        (Some(Icon::Pin), pal.accent)
+    } else if is_slept {
+        (Some(Icon::Moon), pal.text_muted)
+    } else if url.starts_with("oxyn://") {
+        (Some(Icon::Home), pal.text_muted)
+    } else {
+        (None, pal.text_muted)
+    };
+
+    let mut text_left = inner.left + 10;
+    if let Some(ic) = status_icon {
+        let icon_rc = RECT {
+            left: inner.left + 7,
+            top: inner.top,
+            right: inner.left + 23,
+            bottom: inner.bottom,
+        };
+        draw_icon_gdi(dis.hDC, &icon_rc, ic, icon_color, 13);
+        text_left = inner.left + 26;
+    }
+
+    unsafe {
         let label = format_tab_label(&title, is_active, is_pinned, is_slept, is_ai);
         let mut label_w = to_wide(&label);
         let mut text_rc = RECT {
-            left: dis.rcItem.left + if is_ai { 8 } else { 6 },
-            top: dis.rcItem.top + 2,
-            right: dis.rcItem.right - 4,
-            bottom: dis.rcItem.bottom - 2,
+            left: text_left,
+            top: inner.top + 1,
+            right: (inner.right - 6).max(text_left + 8),
+            bottom: inner.bottom - 2,
         };
         let old_font = if font != 0 {
             SelectObject(dis.hDC, font as *mut _)
@@ -2212,8 +2415,6 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
         if !old_font.is_null() {
             SelectObject(dis.hDC, old_font);
         }
-        DeleteObject(bg_brush);
-        DeleteObject(border_brush);
     }
     true
 }

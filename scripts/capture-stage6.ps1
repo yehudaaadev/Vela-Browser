@@ -52,12 +52,13 @@ foreach ($theme in @("light", "dark")) {
     $cfgPath = Join-Path $tmp "config.toml"
     $udPath = Join-Path $tmp "userdata"
     $agentLine = if ($EnableAgent) { "agent_enabled = true" } else { "agent_enabled = false" }
-    @(
+    $cfgContent = @(
         "theme = `"$theme`"",
         "first_run_completed = true",
         "session_restore = `"off`"",
         $agentLine
-    ) | Set-Content -Path $cfgPath -Encoding utf8
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($cfgPath, $cfgContent, (New-Object System.Text.UTF8Encoding($false)))
 
     $env:OXYN_USER_DATA_DIR = $udPath
     $env:OXYN_CONFIG_PATH = $cfgPath
@@ -67,9 +68,15 @@ foreach ($theme in @("light", "dark")) {
     $proc = Start-Process -FilePath $exe -ArgumentList $argsList -PassThru
     try {
         $deadline = (Get-Date).AddSeconds(15)
+        $rect = New-Object OxynShot+RECT
         while ((Get-Date) -lt $deadline) {
             $proc.Refresh()
-            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+                $null = [OxynShot]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+                if (($rect.Right - $rect.Left) -ge 600 -and ($rect.Bottom - $rect.Top) -ge 400) {
+                    break
+                }
+            }
             Start-Sleep -Milliseconds 150
         }
         if ($proc.MainWindowHandle -eq [IntPtr]::Zero) {
@@ -79,7 +86,6 @@ foreach ($theme in @("light", "dark")) {
         $null = [OxynShot]::SetForegroundWindow($proc.MainWindowHandle)
         Start-Sleep -Seconds $WaitSeconds
 
-        $rect = New-Object OxynShot+RECT
         $null = [OxynShot]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
         $w = [Math]::Max(320, $rect.Right - $rect.Left)
         $h = [Math]::Max(240, $rect.Bottom - $rect.Top)
@@ -87,8 +93,16 @@ foreach ($theme in @("light", "dark")) {
         $bmp = New-Object System.Drawing.Bitmap($w, $h)
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         try {
-            # CopyFromScreen captures both Win32 chrome and GPU-composited CEF surface accurately.
-            $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+            $hdc = $g.GetHdc()
+            try {
+                # PW_RENDERFULLCONTENT (2) captures Win32 chrome + DWM/CEF GPU content even if occluded.
+                $ok = [OxynShot]::PrintWindow($proc.MainWindowHandle, $hdc, 2)
+            } finally {
+                $g.ReleaseHdc($hdc)
+            }
+            if (-not $ok) {
+                $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+            }
         } finally {
             $g.Dispose()
         }
