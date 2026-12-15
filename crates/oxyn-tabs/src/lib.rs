@@ -24,6 +24,7 @@ pub struct TabRecord {
     pub favicon_url: Option<String>,
     pub scroll_y: u32,
     pub pinned: bool,
+    pub muted: bool,
     pub is_audible: bool,
     pub sleep_state: TabSleepState,
     pub last_active: Instant,
@@ -73,6 +74,19 @@ impl TabManager {
         self.active_tab
     }
 
+    pub fn move_tab(&mut self, id: TabId, delta: isize) -> bool {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let target = (pos as isize + delta).clamp(0, self.tabs.len().saturating_sub(1) as isize) as usize;
+        if target == pos {
+            return false;
+        }
+        let item = self.tabs.remove(pos);
+        self.tabs.insert(target, item);
+        true
+    }
+
     pub fn get(&self, id: TabId) -> Option<&TabRecord> {
         self.tabs.iter().find(|t| t.id == id)
     }
@@ -97,6 +111,7 @@ impl TabManager {
             favicon_url: None,
             scroll_y: 0,
             pinned: false,
+            muted: false,
             is_audible: false,
             sleep_state: TabSleepState::Awake,
             last_active: now,

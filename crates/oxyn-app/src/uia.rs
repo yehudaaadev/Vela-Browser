@@ -28,8 +28,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, CallWindowProcW, GWLP_USERDATA, GWLP_WNDPROC, GetDlgCtrlID, GetParent,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, PostMessageW, SetWindowLongPtrW,
-    WM_COMMAND, WM_GETOBJECT, WM_MOUSEMOVE, WNDPROC,
+    WM_APP, WM_COMMAND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WNDPROC,
 };
+
+pub const WM_OXYN_TAB_MIDDLE_CLICK: u32 = WM_APP + 10;
+pub const WM_OXYN_TAB_CONTEXT_MENU: u32 = WM_APP + 11;
+pub const WM_OXYN_TAB_REORDER: u32 = WM_APP + 12;
 use windows_sys::core::{GUID, HRESULT};
 
 const VT_EMPTY: u16 = 0;
@@ -121,6 +126,8 @@ impl UiaRole {
 
 static ORIGINAL_BTN_PROC: AtomicIsize = AtomicIsize::new(0);
 static HOVERED_HWND: AtomicIsize = AtomicIsize::new(0);
+static DRAG_TAB_HWND: AtomicIsize = AtomicIsize::new(0);
+static DRAG_START_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// Returns `true` when the mouse pointer is currently over `hwnd`.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -162,7 +169,55 @@ unsafe extern "system" fn uia_button_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_MOUSEMOVE {
+    if msg == WM_MBUTTONUP {
+        let raw_role = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        if matches!(UiaRole::decode(raw_role), Some(UiaRole::TabItem { .. })) {
+            unsafe {
+                let parent = GetParent(hwnd);
+                let ctrl_id = GetDlgCtrlID(hwnd) as WPARAM;
+                if !parent.is_null() {
+                    let _ = PostMessageW(parent, WM_OXYN_TAB_MIDDLE_CLICK, ctrl_id, 0);
+                }
+            }
+            return 0;
+        }
+    } else if msg == WM_RBUTTONUP {
+        let raw_role = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        if matches!(UiaRole::decode(raw_role), Some(UiaRole::TabItem { .. })) {
+            unsafe {
+                let parent = GetParent(hwnd);
+                let ctrl_id = GetDlgCtrlID(hwnd) as WPARAM;
+                if !parent.is_null() {
+                    let _ = PostMessageW(parent, WM_OXYN_TAB_CONTEXT_MENU, ctrl_id, 0);
+                }
+            }
+            return 0;
+        }
+    } else if msg == WM_LBUTTONDOWN {
+        let raw_role = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        if matches!(UiaRole::decode(raw_role), Some(UiaRole::TabItem { .. })) {
+            let x = (lparam as i32 & 0xFFFF) as i16 as i32;
+            DRAG_TAB_HWND.store(hwnd as isize, Ordering::Release);
+            DRAG_START_X.store(x, Ordering::Release);
+        }
+    } else if msg == WM_LBUTTONUP {
+        DRAG_TAB_HWND.store(0, Ordering::Release);
+    } else if msg == WM_MOUSEMOVE {
+        if DRAG_TAB_HWND.load(Ordering::Acquire) == (hwnd as isize) {
+            let x = (lparam as i32 & 0xFFFF) as i16 as i32;
+            let dx = x - DRAG_START_X.load(Ordering::Acquire);
+            if dx.abs() >= 28 {
+                DRAG_TAB_HWND.store(0, Ordering::Release);
+                let delta: LPARAM = if dx > 0 { 1 } else { -1 };
+                unsafe {
+                    let parent = GetParent(hwnd);
+                    let ctrl_id = GetDlgCtrlID(hwnd) as WPARAM;
+                    if !parent.is_null() {
+                        let _ = PostMessageW(parent, WM_OXYN_TAB_REORDER, ctrl_id, delta);
+                    }
+                }
+            }
+        }
         let cur = hwnd as isize;
         let prev = HOVERED_HWND.swap(cur, Ordering::AcqRel);
         if prev != cur {

@@ -242,6 +242,95 @@ pub fn is_sandbox_active() -> bool {
     shared_ui_snapshot().sandbox_active
 }
 
+pub fn toggle_pin_tab(id: TabId) {
+    with_state_mut(|s| {
+        if let Some(tab) = s.manager.get_mut(id) {
+            tab.pinned = !tab.pinned;
+        }
+    });
+    window::sync_chrome_ui();
+}
+
+pub fn duplicate_tab(id: TabId) {
+    let url = with_state(|s| s.manager.get(id).map(|t| t.url.clone()));
+    if let Some(u) = url {
+        open_new_tab(Some(&u));
+    }
+}
+
+pub fn close_other_tabs(keep_id: TabId) {
+    let others: Vec<TabId> = with_state(|s| {
+        s.manager
+            .tabs()
+            .iter()
+            .filter(|t| t.id != keep_id && !t.pinned)
+            .map(|t| t.id)
+            .collect()
+    });
+    for tid in others {
+        close_tab(tid);
+    }
+}
+
+pub fn toggle_mute_tab(id: TabId) {
+    let next_muted = with_state_mut(|s| {
+        let tab = s.manager.get_mut(id)?;
+        tab.muted = !tab.muted;
+        let m = tab.muted;
+        if let Some(browser) = s.runtime.get(&id).and_then(|r| r.browser.as_ref())
+            && let Some(host) = browser.host()
+        {
+            host.set_audio_muted(if m { 1 } else { 0 });
+        }
+        Some(m)
+    });
+    if next_muted.is_some() {
+        window::sync_chrome_ui();
+    }
+}
+
+pub fn move_tab_by(id: TabId, delta: isize) {
+    let moved = with_state_mut(|s| s.manager.move_tab(id, delta));
+    if moved {
+        window::sync_tab_bar();
+    }
+}
+
+/// Local-only bookmark + history URL suggestions for the address bar (zero network calls).
+pub fn suggest_local_urls(query: &str, max_items: usize) -> Vec<(String, String)> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || max_items == 0 {
+        return Vec::new();
+    }
+    with_state(|s| {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for b in &s.bookmarks.items {
+            if (b.url.to_ascii_lowercase().contains(&q)
+                || b.title.to_ascii_lowercase().contains(&q))
+                && seen.insert(b.url.clone())
+            {
+                out.push((b.title.clone(), b.url.clone()));
+                if out.len() >= max_items {
+                    return out;
+                }
+            }
+        }
+        for h in s.history.entries.iter().rev() {
+            if (h.url.to_ascii_lowercase().contains(&q)
+                || h.title.to_ascii_lowercase().contains(&q))
+                && seen.insert(h.url.clone())
+            {
+                out.push((h.title.clone(), h.url.clone()));
+                if out.len() >= max_items {
+                    return out;
+                }
+            }
+        }
+        out
+    })
+}
+
 pub fn open_startup_tabs() {
     let (urls, start_agent, restore_mode) = with_state(|s| {
         (

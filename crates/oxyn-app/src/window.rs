@@ -12,11 +12,11 @@ use cef::Rect;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreatePen,
+        BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, CreatePen,
         CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-        DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FF_DONTCARE, FW_NORMAL, FillRect,
-        FrameRect, HBRUSH, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect,
-        SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+        DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FF_DONTCARE, FW_NORMAL,
+        FillRect, FrameRect, HBRUSH, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+        PS_SOLID, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
     },
     System::{
         DataExchange::{
@@ -49,8 +49,9 @@ use windows_sys::Win32::{
             SM_CYSCREEN, SW_HIDE, SW_SHOW, SendMessageW, SetForegroundWindow, SetTimer,
             SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD,
             TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WM_CHAR, WM_CLOSE, WM_COMMAND,
-            WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
-            WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER,
+            WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND,
+            WM_KEYDOWN, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+            WNDPROC, WS_BORDER,
             WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
             WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
@@ -116,6 +117,28 @@ thread_local! {
     static STALE_BANNER_DISMISS: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static FULLSCREEN: Cell<bool> = const { Cell::new(false) };
     static SAVED_WINDOW_RECT: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 1280, bottom: 820 }) };
+    static ADDR_PILL_RECT: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
+    static WINDOW_DPI: Cell<u32> = const { Cell::new(96) };
+}
+
+fn current_dpi() -> u32 {
+    WINDOW_DPI.with(|c| c.get())
+}
+
+fn dpi(px_at_96: i32) -> i32 {
+    crate::tokens::scale_dpi(px_at_96, current_dpi())
+}
+
+fn tab_bar_h() -> i32 {
+    dpi(TAB_BAR_HEIGHT)
+}
+
+fn nav_bar_h() -> i32 {
+    dpi(NAV_BAR_HEIGHT)
+}
+
+fn chrome_h() -> i32 {
+    tab_bar_h() + nav_bar_h()
 }
 
 const ID_TAB_SELECT_BASE: u16 = 2000;
@@ -174,6 +197,10 @@ pub fn create_main_window() {
             s.main_hwnd = hwnd;
             s.config.theme.is_dark()
         });
+        let win_dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+        if win_dpi >= 96 {
+            WINDOW_DPI.with(|c| c.set(win_dpi));
+        }
         crate::theme::apply_window_titlebar_theme(hwnd, is_dark);
         ShowWindow(hwnd, SW_SHOW);
     }
@@ -656,7 +683,11 @@ pub fn sync_address_bar(force: bool) {
         let win_title = if title.is_empty() || title == "Oxyn" {
             format!("Oxyn{private_tag}{sandbox_tag}")
         } else {
-            format!("{title} - Oxyn{private_tag}{sandbox_tag}")
+            if title.ends_with(" - Oxyn") || title == "Oxyn" {
+                format!("{title}{private_tag}{sandbox_tag}")
+            } else {
+                format!("{title} - Oxyn{private_tag}{sandbox_tag}")
+            }
         };
         let wide = to_wide(&win_title);
         unsafe {
@@ -994,19 +1025,19 @@ fn layout_chrome_and_browser() {
     let width = (rc.right - rc.left).max(460);
     let height = (rc.bottom - rc.top).max(CHROME_HEIGHT + 1);
 
-    let nav_y = TAB_BAR_HEIGHT + 5;
-    let nav_h = NAV_BAR_HEIGHT - 10;
-    let btn_w = 32;
-    let sec_w = 32;
-    let shield_w = 48;
-    let agent_w = 36;
-    let menu_w = 32;
-    let gap = 4;
-    let mut x = 8;
+    let nav_y = tab_bar_h() + dpi(5);
+    let nav_h = nav_bar_h() - dpi(10);
+    let btn_w = dpi(32);
+    let sec_w = dpi(32);
+    let shield_w = dpi(48);
+    let agent_w = dpi(36);
+    let menu_w = dpi(32);
+    let gap = dpi(4);
+    let mut x = dpi(8);
 
-    let left_w = (btn_w + gap) * 3 + sec_w + gap + 2;
-    let right_controls_w = shield_w + gap + agent_w + gap + menu_w + 10;
-    let addr_w = (width - (x + left_w) - right_controls_w - gap).max(120);
+    let left_w = (btn_w + gap) * 3 + sec_w + gap + dpi(2);
+    let right_controls_w = shield_w + gap + agent_w + gap + menu_w + dpi(10);
+    let addr_w = (width - (x + left_w) - right_controls_w - gap).max(dpi(120));
 
     unsafe {
         if !back.is_null() {
@@ -1020,13 +1051,24 @@ fn layout_chrome_and_browser() {
         if !reload.is_null() {
             MoveWindow(reload, x, nav_y, btn_w, nav_h, 1);
         }
-        x += btn_w + gap + 2;
+        x += btn_w + gap + dpi(2);
         if !security.is_null() {
             MoveWindow(security, x, nav_y, sec_w, nav_h, 1);
         }
         x += sec_w + gap;
+        ADDR_PILL_RECT.with(|c| {
+            c.set(RECT {
+                left: x,
+                top: nav_y,
+                right: x + addr_w,
+                bottom: nav_y + nav_h,
+            });
+        });
         if !address.is_null() {
-            MoveWindow(address, x, nav_y, addr_w, nav_h, 1);
+            let pad_x = dpi(10);
+            let edit_h = dpi(18).min(nav_h - 4);
+            let edit_y = nav_y + (nav_h - edit_h) / 2;
+            MoveWindow(address, x + pad_x, edit_y, (addr_w - pad_x * 2).max(40), edit_h, 1);
         }
         x += addr_w + gap;
         for (h, w) in [(shield, shield_w), (agent, agent_w), (menu, menu_w)] {
@@ -1037,12 +1079,12 @@ fn layout_chrome_and_browser() {
         }
         let stale_visible = !STALE_BANNER_DISMISSED.with(|c| c.get())
             && crate::scheme::chromium_stale_warning().is_some();
-        let stale_h = if stale_visible { STALE_BANNER_HEIGHT } else { 0 };
+        let stale_h = if stale_visible { dpi(STALE_BANNER_HEIGHT) } else { 0 };
         let s_label = STALE_BANNER_LABEL.with(|c| c.get());
         let s_about = STALE_BANNER_ABOUT.with(|c| c.get());
         let s_dismiss = STALE_BANNER_DISMISS.with(|c| c.get());
         if stale_visible {
-            let sy = CHROME_HEIGHT + 2;
+            let sy = chrome_h() + 2;
             let dismiss_w = 28;
             let about_w = 72;
             let label_w = (width - dismiss_w - about_w - 24).max(120);
@@ -1195,6 +1237,112 @@ unsafe extern "system" fn main_wnd_proc(
                 brush as LRESULT
             }
         }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let pal = current_palette();
+            let mut client = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            unsafe {
+                GetClientRect(hwnd, &mut client);
+            }
+            let chrome_rc = RECT {
+                left: 0,
+                top: 0,
+                right: client.right,
+                bottom: chrome_h(),
+            };
+            unsafe {
+                let bg = CreateSolidBrush(pal.bg_chrome);
+                FillRect(hdc, &chrome_rc, bg);
+                DeleteObject(bg);
+            }
+            let pill = ADDR_PILL_RECT.with(|c| c.get());
+            if pill.right > pill.left && pill.bottom > pill.top {
+                let addr_hwnd = tabs::with_state(|s| s.toolbar.address);
+                let focused = unsafe { GetFocus() == addr_hwnd };
+                let border = if focused {
+                    pal.border_active
+                } else {
+                    pal.border
+                };
+                draw_rounded_surface(hdc, &pill, pal.bg_address, border, dpi(crate::tokens::RADIUS_MD));
+            }
+            let divider = RECT {
+                left: 0,
+                top: (chrome_h() - 1).max(0),
+                right: client.right,
+                bottom: chrome_h(),
+            };
+            unsafe {
+                let div_brush = CreateSolidBrush(pal.border);
+                FillRect(hdc, &divider, div_brush);
+                DeleteObject(div_brush);
+                EndPaint(hwnd, &ps);
+            }
+            0
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam & 0xFFFF) as u32;
+            if new_dpi >= 96 {
+                WINDOW_DPI.with(|c| c.set(new_dpi));
+            }
+            if lparam != 0 {
+                let suggested = unsafe { &*(lparam as *const RECT) };
+                unsafe {
+                    MoveWindow(
+                        hwnd,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        1,
+                    );
+                }
+            }
+            layout_chrome_and_browser();
+            sync_tab_bar();
+            refresh_theme_ui();
+            0
+        }
+        x if x == crate::uia::WM_OXYN_TAB_MIDDLE_CLICK => {
+            let ctl_id = wparam as u16;
+            if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+                let idx = (ctl_id - ID_TAB_SELECT_BASE) as usize;
+                let tab_id = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
+                if let Some(tid) = tab_id {
+                    tabs::close_tab(tid);
+                }
+            }
+            0
+        }
+        x if x == crate::uia::WM_OXYN_TAB_CONTEXT_MENU => {
+            let ctl_id = wparam as u16;
+            if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+                let idx = (ctl_id - ID_TAB_SELECT_BASE) as usize;
+                let tab_id = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
+                if let Some(tid) = tab_id {
+                    show_tab_context_menu(hwnd, tid);
+                }
+            }
+            0
+        }
+        x if x == crate::uia::WM_OXYN_TAB_REORDER => {
+            let ctl_id = wparam as u16;
+            let delta = if lparam > 0 { 1 } else { -1 };
+            if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&ctl_id) {
+                let idx = (ctl_id - ID_TAB_SELECT_BASE) as usize;
+                let tab_id = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
+                if let Some(tid) = tab_id {
+                    tabs::move_tab_by(tid, delta);
+                }
+            }
+            0
+        }
         WM_SETTINGCHANGE => {
             refresh_theme_ui();
             0
@@ -1223,7 +1371,7 @@ unsafe extern "system" fn main_wnd_proc(
                     ID_BTN_RELOAD => tabs::reload_active(),
                     ID_BTN_NEW_TAB | ID_MENU_NEWTAB => tabs::open_new_tab(None),
                     ID_BTN_PIN => tabs::toggle_pin_active(),
-                    ID_BTN_SHIELD => tabs::toggle_allowlist_active(),
+                    ID_BTN_SHIELD => show_shield_popover(hwnd),
                     ID_BTN_SHARE_AI => tabs::toggle_share_active_tab(),
                     ID_BTN_AGENT => tabs::toggle_agent_server(),
                     ID_BTN_COPY_TOKEN => tabs::copy_agent_token_to_clipboard(),
@@ -1454,7 +1602,7 @@ fn create_toolbar_controls(parent: HWND) {
             0,
             edit_class.as_ptr(),
             empty.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
             0,
             0,
             400,
@@ -1845,6 +1993,159 @@ pub fn refresh_theme_ui() {
             }
         }
     });
+}
+
+fn show_tab_context_menu(parent: HWND, tab_id: TabId) {
+    let Some((is_pinned, is_muted)) =
+        tabs::with_state(|s| s.manager.get(tab_id).map(|t| (t.pinned, t.muted)))
+    else {
+        return;
+    };
+    const CMD_PIN: u32 = 1;
+    const CMD_DUP: u32 = 2;
+    const CMD_MUTE: u32 = 3;
+    const CMD_CLOSE_OTHERS: u32 = 4;
+    const CMD_CLOSE: u32 = 5;
+
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return;
+        }
+        let add = |id: u32, label: &str| {
+            let w = to_wide(label);
+            AppendMenuW(hmenu, MF_STRING, id as usize, w.as_ptr());
+        };
+        add(CMD_PIN, if is_pinned { "Unpin Tab" } else { "Pin Tab" });
+        add(CMD_DUP, "Duplicate Tab");
+        add(CMD_MUTE, if is_muted { "Unmute Tab" } else { "Mute Tab" });
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        add(CMD_CLOSE_OTHERS, "Close Other Tabs");
+        add(CMD_CLOSE, "Close Tab");
+
+        let mut pt = POINT { x: 0, y: 0 };
+        windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        SetForegroundWindow(parent);
+        let cmd = TrackPopupMenu(
+            hmenu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            parent,
+            ptr::null(),
+        ) as u32;
+        DestroyMenu(hmenu);
+
+        match cmd {
+            CMD_PIN => tabs::toggle_pin_tab(tab_id),
+            CMD_DUP => tabs::duplicate_tab(tab_id),
+            CMD_MUTE => tabs::toggle_mute_tab(tab_id),
+            CMD_CLOSE_OTHERS => tabs::close_other_tabs(tab_id),
+            CMD_CLOSE => tabs::close_tab(tab_id),
+            _ => {}
+        }
+    }
+}
+
+fn show_shield_popover(parent: HWND) {
+    let (shield_btn, host, blocked, allowlisted, block_3p) = tabs::with_state(|s| {
+        let active = s.manager.active_tab();
+        let (url, blk) = active
+            .and_then(|id| s.manager.get(id))
+            .map(|t| (t.url.clone(), t.blocked_count))
+            .unwrap_or_default();
+        let host = oxyn_adblock::extract_host(&url).unwrap_or_default();
+        let al = !host.is_empty()
+            && s.config
+                .allowlist
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&host));
+        (
+            s.toolbar.shield,
+            host,
+            blk,
+            al,
+            s.config.block_third_party_cookies,
+        )
+    });
+
+    const CMD_TOGGLE_SITE: u32 = 1;
+    const CMD_SETTINGS: u32 = 2;
+
+    unsafe {
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return;
+        }
+        let add_disabled = |label: &str| {
+            let w = to_wide(label);
+            AppendMenuW(
+                hmenu,
+                MF_STRING | windows_sys::Win32::UI::WindowsAndMessaging::MF_GRAYED,
+                0,
+                w.as_ptr(),
+            );
+        };
+        let add = |id: u32, label: &str| {
+            let w = to_wide(label);
+            AppendMenuW(hmenu, MF_STRING, id as usize, w.as_ptr());
+        };
+
+        if host.is_empty() {
+            add_disabled("Oxyn internal page (protected locally)");
+        } else {
+            add_disabled(&format!("{host} — {blocked} items blocked"));
+            add(
+                CMD_TOGGLE_SITE,
+                if allowlisted {
+                    "Enable tracker & ad blocker on this site"
+                } else {
+                    "Disable tracker & ad blocker on this site"
+                },
+            );
+        }
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        add_disabled(if block_3p {
+            "Third-party cookies: Blocked"
+        } else {
+            "Third-party cookies: Allowed"
+        });
+        add(CMD_SETTINGS, "Ad blocking & privacy settings...");
+
+        let mut pt = POINT { x: 0, y: 0 };
+        if !shield_btn.is_null() {
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetWindowRect(shield_btn, &mut rc);
+            pt.x = rc.left;
+            pt.y = rc.bottom;
+        } else {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        }
+
+        SetForegroundWindow(parent);
+        let cmd = TrackPopupMenu(
+            hmenu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            parent,
+            ptr::null(),
+        ) as u32;
+        DestroyMenu(hmenu);
+
+        match cmd {
+            CMD_TOGGLE_SITE => tabs::toggle_allowlist_active(),
+            CMD_SETTINGS => tabs::open_new_tab(Some("oxyn://settings")),
+            _ => {}
+        }
+    }
 }
 
 fn show_main_menu(parent: HWND) {
@@ -2269,13 +2570,15 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
             tab.url.clone(),
             is_active,
             tab.pinned,
+            tab.muted,
             tab.sleep_state == TabSleepState::Slept,
             is_ai,
             is_loading,
             s.toolbar.font,
         ))
     });
-    let Some((title, url, is_active, is_pinned, is_slept, is_ai, is_loading, font)) = tab_info
+    let Some((title, url, is_active, is_pinned, is_muted, is_slept, is_ai, is_loading, font)) =
+        tab_info
     else {
         return false;
     };
@@ -2365,6 +2668,8 @@ fn draw_owner_tab_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
 
     let (status_icon, icon_color) = if is_ai {
         (Some(Icon::Bot), pal.agent_accent)
+    } else if is_muted {
+        (Some(Icon::VolumeX), pal.warning)
     } else if is_loading {
         (Some(Icon::RotateCw), pal.accent)
     } else if is_pinned {
