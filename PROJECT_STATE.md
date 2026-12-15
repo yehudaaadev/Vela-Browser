@@ -1,30 +1,25 @@
-# Oxyn Project State (`0.4.0` Local Release Ready)
+# Oxyn Project State (Stage 6 UI/UX Polish Complete — `0.4.0` + Stage 6)
 
 Updated: 2026-12-15
 
 ## Completed & Committed on `master`
 
-- **Stages 1–4 (`0.2.0`)**: Native Win32 + CEF Alloy browser shell, Brave `adblock-rust` (EasyList/EasyPrivacy + tracking param stripping + cosmetic CSS), sleeping tabs, owner-drawn Light/Dark chrome, `oxyn://` internal pages, `oxyn-core` stores, privacy defaults (3P cookie blocking, HTTPS-first, referrer trimming, Private Window), `oxyn-agent` MCP server + `oxyn-mcp-stdio`.
-- **Stage 5 (`0.3.0-beta.1`)**: Stability (atomic writes, `--safe-mode`, per-tab crash isolation, local crash reports, soak harness), Security (threat model, POST-only `oxyn://api/*`, hard agent isolation, adversarial tests, `cargo-audit` + `crates/oxyn-fuzz`), Updates (manual GitHub Releases checker, Chromium-age banner), Performance (async adblock init, cosmetic CSS cache, memory-pressure sleeping), Polish & Accessibility (`ODS_FOCUS` rings, `F6` focus cycling, High Contrast, TextScaleFactor, `oxyn://welcome`), Agent UX (`task.start`/`status`/`end`, scoped domains, loop protection, `page.get_text`/`page.find`).
-- **Post-Beta (`0.4.0`)**:
-  - **Nightly `cargo-fuzz` CI**: `.github/workflows/fuzz.yml` (nightly cron + `workflow_dispatch` on `ubuntu-latest` for `bookmark_import`, `tracking_stripper`, `chunked_decoder`).
-  - **Signed manifest & updater verification**: `crates/oxyn-app/src/update.rs` (`SignedUpdateManifest`, Ed25519 signature verification via `ring` with dual-key rotation, version + `published_at` downgrade protection, streaming SHA-256 + exact-size verification, Windows `WinVerifyTrust` Authenticode check, atomic `.part` staged downloads) + updated `docs/auto-update-design.md`.
-  - **Full EN/ID i18n coverage**: `crates/oxyn-app/src/i18n.rs`, `scheme.rs`, `window.rs` — localized all `oxyn://` internal pages (`newtab`, `welcome`, `bookmarks`, `history`, `downloads`, `settings`, `https-warning`, `crash`, `about`) and the Win32 chrome popup menu.
-  - **Native Win32 UIA `TabItem` / `Button` provider**: `crates/oxyn-app/src/uia.rs` + `window.rs` (`WM_GETOBJECT` -> `UiaReturnRawElementProvider`, `IRawElementProviderSimple` + `ISelectionItemProvider` + `IInvokeProvider`, `WS_TABSTOP`) + updated `docs/accessibility-report.md`.
-  - **Release artifacts (`dist/`)**: `oxyn-0.4.0-windows-x64-portable.zip` (SHA-256 `23b7c49dc715e9b62294fb728ebf2f2ce6705c9ac1186b9f8c3f16a48057d0ed`) + `SHA256SUMS.txt` + local annotated git tag `v0.4.0`.
+- **Stages 1–5 (`0.3.0-beta.1`) & Post-Beta (`0.4.0`)**: Native Win32 + CEF Alloy shell, Brave `adblock-rust`, sleeping tabs, `oxyn-core`, privacy defaults, `oxyn-agent` MCP server + `oxyn-mcp-stdio`, stability/security hardening, signed Ed25519 + `WinVerifyTrust` update verification, full EN/ID i18n, native Win32 UIA `TabItem`/`Button` providers, nightly `cargo-fuzz` CI.
+- **Stage 6 — UI/UX Polish & Product Completeness**:
+  - **Part 1 (Design System & Shell)**: `docs/stage6-ui-plan.md`, unified Light/Dark/High-Contrast tokens (`crates/oxyn-app/src/tokens.rs`), DWM dark titlebar (`DWMWA_USE_IMMERSIVE_DARK_MODE`), Lucide vector icon library (`crates/oxyn-app/src/icons.rs`, ISC recorded in `THIRD_PARTY_NOTICES.md`), Win32 tooltips & hover tracking, rounded address-bar pill, tab middle-click/context menu (Pin/Duplicate/Mute/Close Others)/drag-to-reorder, per-site Shield popover, per-monitor `WM_DPICHANGED`, and cross-thread `SharedUiSnapshot` fixing IO-thread theme/sandbox sync.
+  - **Part 2 (Internal Pages)**: `crates/oxyn-app/src/pages.rs` — redesigned `oxyn://newtab` (search, shortcuts grid, local privacy summary), unified searchable 8-section `oxyn://settings` (with per-section Reset to defaults & local data-location note), `oxyn://bookmarks`/`downloads`, dedicated `oxyn://agent` control panel, unified `oxyn://error` (offline/dns/policy/cert with collapsed Advanced warning), `oxyn://about`, `oxyn://licenses`, and `Ctrl+/` `oxyn://shortcuts`.
+  - **Part 3 (Branding, First-Run & Polish)**: Original SVGs (`assets/branding/oxyn-{mark,logo-light,logo-dark}.svg`) + 6-resolution `assets/branding/oxyn.ico` applied to window/taskbar (`WM_SETICON`) & `installer/oxyn.iss`, 3-step skippable `oxyn://welcome`, dark titlebars on native confirmation dialogs.
+  - **Parts 4–6 (Accessibility, Gaps & Verification)**: `Ctrl+P` Print (including Microsoft Print to PDF), `docs/gaps.md`, `docs/qa-checklist.md`, `scripts/smoke-ui.ps1`, `scripts/capture-stage6.ps1`, `docs/ui-review.md`, and Light/Dark screenshots in `docs/screenshots/stage6/`.
 
-## Verification Status (`0.4.0`, `2026-12-15`)
+## Verification Status (`2026-12-15`)
 
-- `cargo test --workspace`: **93/93 PASS**
+- `cargo test --workspace`: **98/98 PASS**
 - `cargo clippy --workspace --all-targets -- -D warnings`: **PASS** (0 warnings)
-- `scripts/bundle-release.ps1`: **PASS** (`target\release\bundle\oxyn-app.exe` built with sandbox enabled)
-- `scripts/check-uia.ps1`: **PASS** — all 9 owner-drawn toolbar/close buttons report `ControlType.Button` (`Focusable=True`), active tab reports `ControlType.TabItem` (`Focusable=True`).
+- `scripts/smoke-ui.ps1`: **PASS** (UIA `ControlType.Button` + `ControlType.TabItem`, Light & Dark launch across 11 internal pages)
 - `scripts/verify-agent.ps1 -Release -SkipBundle`: **18/18 PASS**
-- `scripts/audit-network.ps1 -DurationSeconds 10`: **PASS** (zero Oxyn telemetry; only Chromium runtime connection `216.239.38.120:443`).
-- `scripts/soak-test.ps1 -Minutes 2 -Release -SkipBundle -CycleSeconds 15 -SampleSeconds 15`: **PASS (SMOKE RUN, not a 2-hour soak)** — 8 churn cycles, 0 MCP errors, 0 crashes, 0 stderr errors, clean shutdown `True`, private memory `427.6 -> 351.4 MB`, handles `6022 -> 5716`.
-- `scripts/measure-memory.ps1 -SkipReleaseBuild` (`2026-12-14`, 10 tabs): Chrome `2,946.9 MB` (71 procs) vs Oxyn adblock OFF `2,245.2 MB` (48 procs), adblock ON `1,180.1 MB` (16 procs), adblock ON + sleep `289.7 MB` (6 procs).
+- **Performance guard (Before vs After Stage 6)**: `cef_initialized` `190ms -> 162ms`, `adblock_ready_at` `23ms -> 22ms`, idle private memory `154.6 MB -> 148.9 MB` (7 procs) — zero regression.
 
 ## Pending / Human-Action Items
 
-- **Publish**: Configure `git remote` / `UPDATE_REPO`, provision Authenticode signing cert & Ed25519 release pubkey, push `master` + `v0.4.0` tag, and upload `dist/` artifacts to GitHub Releases.
-- **Manual human checks**: Full 2-hour unattended soak run (`scripts/soak-test.ps1 -Minutes 120 -Release`) and human Windows Narrator listen-through.
+- **Manual QA**: Fill in `docs/qa-checklist.md` (human Narrator listen-through, IME composition, multi-monitor DPI drag, top-site matrix) and run 30-min / 2-hour unattended soak (`scripts/soak-test.ps1 -Minutes 30 -Release`).
+- **Stage 7 / Publish**: Approve larger OS-integration gaps in `docs/gaps.md`, provision Authenticode cert + Ed25519 release pubkey, configure `git remote` / `UPDATE_REPO`, and publish signed release.
