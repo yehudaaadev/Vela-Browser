@@ -1,13 +1,19 @@
 use std::ptr;
 
 use windows_sys::Win32::{
-    Graphics::Gdi::{
-        COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
-        COLOR_WINDOWTEXT, GetSysColor,
+    Foundation::HWND,
+    Graphics::{
+        Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+        Gdi::{
+            COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+            COLOR_WINDOWTEXT, GetSysColor,
+        },
     },
     System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
     UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SPI_GETSCREENREADER, SystemParametersInfoW},
 };
+
+use crate::tokens::DesignTokens;
 
 #[repr(C)]
 struct HighContrastW {
@@ -52,16 +58,12 @@ impl ThemeMode {
     }
 }
 
-/// COLORREF helper (0x00BBGGRR) from RGB.
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
     pub is_dark: bool,
     pub bg_chrome: u32,
     pub bg_toolbar_btn: u32,
+    pub bg_toolbar_btn_hover: u32,
     pub bg_toolbar_btn_pressed: u32,
     pub bg_address: u32,
     pub bg_tab_inactive: u32,
@@ -75,6 +77,7 @@ pub struct ThemePalette {
     pub text_primary: u32,
     pub text_muted: u32,
     pub accent: u32,
+    pub agent_accent: u32,
     pub success: u32,
     pub warning: u32,
     pub danger: u32,
@@ -93,6 +96,33 @@ impl ThemePalette {
         }
     }
 
+    pub const fn from_tokens(t: DesignTokens) -> Self {
+        Self {
+            is_dark: t.is_dark,
+            bg_chrome: t.bg_canvas.to_colorref(),
+            bg_toolbar_btn: t.bg_canvas.to_colorref(),
+            bg_toolbar_btn_hover: t.bg_surface_hover.to_colorref(),
+            bg_toolbar_btn_pressed: t.bg_surface_pressed.to_colorref(),
+            bg_address: t.bg_surface.to_colorref(),
+            bg_tab_inactive: t.bg_surface_subtle.to_colorref(),
+            bg_tab_active: t.bg_surface.to_colorref(),
+            bg_tab_slept: t.bg_canvas.to_colorref(),
+            bg_tab_pinned: t.accent_subtle.to_colorref(),
+            bg_tab_ai: t.agent_tint.to_colorref(),
+            bg_tab_private: t.private_tint.to_colorref(),
+            border: t.border_subtle.to_colorref(),
+            border_active: t.accent_primary.to_colorref(),
+            text_primary: t.text_primary.to_colorref(),
+            text_muted: t.text_muted.to_colorref(),
+            accent: t.accent_primary.to_colorref(),
+            agent_accent: t.agent_accent.to_colorref(),
+            success: t.semantic_success.to_colorref(),
+            warning: t.semantic_warning.to_colorref(),
+            danger: t.semantic_danger.to_colorref(),
+            text_on_accent: t.text_on_accent.to_colorref(),
+        }
+    }
+
     /// Reads Windows system colors when High Contrast mode is enabled.
     pub fn high_contrast() -> Self {
         let win_bg = unsafe { GetSysColor(COLOR_WINDOW) };
@@ -105,6 +135,7 @@ impl ThemePalette {
             is_dark: true,
             bg_chrome: win_bg,
             bg_toolbar_btn: btn_bg,
+            bg_toolbar_btn_hover: hi_bg,
             bg_toolbar_btn_pressed: hi_bg,
             bg_address: win_bg,
             bg_tab_inactive: win_bg,
@@ -118,6 +149,7 @@ impl ThemePalette {
             text_primary: win_fg,
             text_muted: muted,
             accent: hi_bg,
+            agent_accent: hi_bg,
             success: win_fg,
             warning: win_fg,
             danger: hi_bg,
@@ -126,53 +158,28 @@ impl ThemePalette {
     }
 
     pub const fn dark() -> Self {
-        Self {
-            is_dark: true,
-            bg_chrome: rgb(22, 25, 31),
-            bg_toolbar_btn: rgb(33, 38, 46),
-            bg_toolbar_btn_pressed: rgb(48, 54, 65),
-            bg_address: rgb(15, 17, 22),
-            bg_tab_inactive: rgb(28, 32, 39),
-            bg_tab_active: rgb(44, 50, 61),
-            bg_tab_slept: rgb(23, 26, 32),
-            bg_tab_pinned: rgb(35, 42, 54),
-            bg_tab_ai: rgb(30, 50, 74),
-            bg_tab_private: rgb(48, 34, 66),
-            border: rgb(52, 58, 69),
-            border_active: rgb(88, 166, 255),
-            text_primary: rgb(230, 237, 243),
-            text_muted: rgb(145, 155, 168),
-            accent: rgb(56, 139, 253),
-            success: rgb(46, 160, 67),
-            warning: rgb(210, 153, 34),
-            danger: rgb(218, 54, 51),
-            text_on_accent: rgb(255, 255, 255),
-        }
+        Self::from_tokens(DesignTokens::dark())
     }
 
     pub const fn light() -> Self {
-        Self {
-            is_dark: false,
-            bg_chrome: rgb(241, 243, 246),
-            bg_toolbar_btn: rgb(255, 255, 255),
-            bg_toolbar_btn_pressed: rgb(226, 230, 236),
-            bg_address: rgb(255, 255, 255),
-            bg_tab_inactive: rgb(228, 232, 238),
-            bg_tab_active: rgb(255, 255, 255),
-            bg_tab_slept: rgb(218, 222, 228),
-            bg_tab_pinned: rgb(235, 241, 250),
-            bg_tab_ai: rgb(219, 234, 254),
-            bg_tab_private: rgb(237, 226, 249),
-            border: rgb(206, 212, 220),
-            border_active: rgb(9, 105, 218),
-            text_primary: rgb(31, 35, 40),
-            text_muted: rgb(101, 109, 118),
-            accent: rgb(9, 105, 218),
-            success: rgb(26, 127, 55),
-            warning: rgb(154, 103, 0),
-            danger: rgb(207, 34, 46),
-            text_on_accent: rgb(255, 255, 255),
-        }
+        Self::from_tokens(DesignTokens::light())
+    }
+}
+
+/// Applies native Windows 10/11 dark or light titlebar chrome via DWM.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn apply_window_titlebar_theme(hwnd: HWND, is_dark: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    let dark_val: i32 = if is_dark { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
     }
 }
 

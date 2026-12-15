@@ -30,6 +30,7 @@ tokio-util = "=0.7.20"
 url = "=2.5.9"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
     "Win32_Security_WinTrust",

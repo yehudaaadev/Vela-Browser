@@ -169,9 +169,11 @@ pub fn create_main_window() {
             hinstance,
             ptr::null(),
         );
-        tabs::with_state_mut(|s| {
+        let is_dark = tabs::with_state_mut(|s| {
             s.main_hwnd = hwnd;
+            s.config.theme.is_dark()
         });
+        crate::theme::apply_window_titlebar_theme(hwnd, is_dark);
         ShowWindow(hwnd, SW_SHOW);
     }
 
@@ -1777,6 +1779,7 @@ fn current_palette() -> crate::theme::ThemePalette {
 pub fn refresh_theme_ui() {
     tabs::with_state(|s| {
         if !s.main_hwnd.is_null() {
+            crate::theme::apply_window_titlebar_theme(s.main_hwnd, s.config.theme.is_dark());
             unsafe {
                 InvalidateRect(s.main_hwnd, ptr::null(), 1);
             }

@@ -489,28 +489,8 @@ fn safe_href(url: &str) -> String {
     }
 }
 
-fn base_css(is_dark: bool) -> &'static str {
-    if is_dark {
-        "body{font-family:'Segoe UI',sans-serif;background:#111418;color:#e6edf3;margin:0;padding:24px;line-height:1.5}\
-         .card{max-width:780px;margin:16px auto;padding:24px;border:1px solid #2b313a;border-radius:10px;background:#181c22}\
-         h1{margin:0 0 12px;font-size:22px}p{margin:8px 0;color:#9da7b3}\
-         code{background:#22272f;padding:2px 6px;border-radius:4px;color:#e6edf3}\
-         .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid #2b313a;margin-right:6px}\
-         a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}\
-         .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #2b313a;gap:12px}\
-         button,input[type=text]{background:#22272f;color:#e6edf3;border:1px solid #38414e;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}\
-         button:hover{background:#2d3440}"
-    } else {
-        "body{font-family:'Segoe UI',sans-serif;background:#f6f8fa;color:#1f2328;margin:0;padding:24px;line-height:1.5}\
-         .card{max-width:780px;margin:16px auto;padding:24px;border:1px solid #d0d7de;border-radius:10px;background:#ffffff}\
-         h1{margin:0 0 12px;font-size:22px}p{margin:8px 0;color:#59636e}\
-         code{background:#eff1f3;padding:2px 6px;border-radius:4px;color:#1f2328}\
-         .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid #d0d7de;margin-right:6px}\
-         a{color:#0969da;text-decoration:none}a:hover{text-decoration:underline}\
-         .row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #d0d7de;gap:12px}\
-         button,input[type=text]{background:#f6f8fa;color:#1f2328;border:1px solid #d0d7de;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}\
-         button:hover{background:#eaeef2}"
-    }
+fn base_css(is_dark: bool) -> String {
+    crate::tokens::DesignTokens::for_dark(is_dark).to_css_document_base()
 }
 
 fn search_engine_preset_template(id: &str) -> Option<&'static str> {
