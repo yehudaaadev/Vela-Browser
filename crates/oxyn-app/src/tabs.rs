@@ -8,7 +8,8 @@ use std::{
 
 use cef::{
     Browser, CefString, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplFrame,
-    ImplRequestContext, Registration,
+    ImplRequestContext, ImplTask, Registration, Task, ThreadId, WrapTask, currently_on, post_task,
+    rc::Rc, wrap_task,
 };
 use oxyn_agent::{AgentServerConfig, AgentServerHandle, AgentTabInfo, AuditLogger, ElementRef};
 use oxyn_core::{
@@ -165,20 +166,50 @@ pub fn with_state_mut<R>(f: impl FnOnce(&mut BrowserState) -> R) -> R {
 #[derive(Debug, Clone)]
 pub struct SharedUiSnapshot {
     pub is_dark: bool,
+    pub theme_mode: String,
     pub sandbox_active: bool,
     pub agent_on: bool,
+    pub agent_port: u16,
+    pub agent_task_paused: bool,
+    pub agent_allowed_domains: Vec<String>,
     pub safe_mode: bool,
     pub locale: String,
+    pub search_engine: String,
+    pub adblock_enabled: bool,
+    pub allowlist: Vec<String>,
+    pub https_first: bool,
+    pub block_third_party_cookies: bool,
+    pub clear_on_exit: bool,
+    pub history_enabled: bool,
+    pub sleep_timeout_secs: u64,
+    pub memory_pressure_sleep_pct: u32,
+    pub total_blocked_session: u64,
+    pub data_dir: String,
 }
 
 impl Default for SharedUiSnapshot {
     fn default() -> Self {
         Self {
             is_dark: crate::theme::ThemeMode::System.is_dark(),
+            theme_mode: "system".to_string(),
             sandbox_active: false,
             agent_on: false,
+            agent_port: oxyn_agent::DEFAULT_AGENT_PORT,
+            agent_task_paused: false,
+            agent_allowed_domains: Vec::new(),
             safe_mode: false,
             locale: "en".to_string(),
+            search_engine: config::DEFAULT_SEARCH_TEMPLATE.to_string(),
+            adblock_enabled: true,
+            allowlist: Vec::new(),
+            https_first: true,
+            block_third_party_cookies: true,
+            clear_on_exit: false,
+            history_enabled: true,
+            sleep_timeout_secs: oxyn_tabs::DEFAULT_SLEEP_TIMEOUT_SECS,
+            memory_pressure_sleep_pct: 80,
+            total_blocked_session: 0,
+            data_dir: config::user_data_dir().display().to_string(),
         }
     }
 }
@@ -199,16 +230,194 @@ pub fn shared_ui_snapshot() -> SharedUiSnapshot {
 
 /// Pushes current UI-thread state into the cross-thread snapshot read by `scheme.rs`.
 pub fn sync_shared_ui_snapshot() {
-    let snap = with_state(|s| SharedUiSnapshot {
-        is_dark: s.config.theme.is_dark(),
-        sandbox_active: s.sandbox_active,
-        agent_on: s.agent_handle.is_some(),
-        safe_mode: s.config.safe_mode,
-        locale: s.config.locale.clone(),
+    let snap = with_state(|s| {
+        let total_blocked: u64 = s.manager.tabs().iter().map(|t| t.blocked_count as u64).sum();
+        SharedUiSnapshot {
+            is_dark: s.config.theme.is_dark(),
+            theme_mode: s.config.theme.as_str().to_string(),
+            sandbox_active: s.sandbox_active,
+            agent_on: s.agent_handle.is_some(),
+            agent_port: s.config.agent_port,
+            agent_task_paused: is_agent_task_paused(),
+            agent_allowed_domains: s.config.agent_allowed_domains.clone(),
+            safe_mode: s.config.safe_mode,
+            locale: s.config.locale.clone(),
+            search_engine: s.config.search_engine_template.clone(),
+            adblock_enabled: s.config.adblock_enabled,
+            allowlist: s.config.allowlist.clone(),
+            https_first: s.config.https_first,
+            block_third_party_cookies: s.config.block_third_party_cookies,
+            clear_on_exit: s.config.clear_on_exit,
+            history_enabled: s.config.history_enabled,
+            sleep_timeout_secs: s.config.sleep_timeout_secs,
+            memory_pressure_sleep_pct: s.config.memory_pressure_sleep_pct,
+            total_blocked_session: total_blocked,
+            data_dir: config::user_data_dir().display().to_string(),
+        }
     });
     if let Ok(mut g) = shared_ui_lock().write() {
         *g = snap;
     }
+}
+
+type UiClosure = Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>>;
+
+wrap_task! {
+    struct UiClosureTask {
+        func: UiClosure,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if let Ok(mut guard) = self.func.lock()
+                && let Some(f) = guard.take()
+            {
+                f();
+            }
+        }
+    }
+}
+
+fn dispatch_to_ui(f: impl FnOnce() + Send + 'static) {
+    if currently_on(ThreadId::UI) != 0 {
+        f();
+        return;
+    }
+    let mut task = UiClosureTask::new(Arc::new(std::sync::Mutex::new(Some(Box::new(f)))));
+    let _ = post_task(ThreadId::UI, Some(&mut task));
+}
+
+pub fn recent_audit_entries(limit: usize) -> Vec<String> {
+    AuditLogger::new(config::audit_log_path()).read_recent(limit)
+}
+
+pub fn apply_setting_api(key: String, value: String) {
+    dispatch_to_ui(move || {
+        let mut theme_changed = false;
+        with_state_mut(|s| {
+            match key.as_str() {
+                "theme" => {
+                    s.config.theme = crate::theme::ThemeMode::parse(&value);
+                    theme_changed = true;
+                }
+                "locale" => {
+                    s.config.locale = crate::i18n::Locale::parse(&value).as_str().to_string();
+                }
+                "search_engine" => {
+                    if value.starts_with("https://") && value.contains("{query}") {
+                        s.config.search_engine_template = value;
+                    }
+                }
+                "adblock_enabled" => {
+                    s.config.adblock_enabled = value == "true" || value == "1";
+                }
+                "https_first" => {
+                    let on = value == "true" || value == "1";
+                    s.config.https_first = on;
+                    s.https_first = HttpsFirstPolicy::new(on);
+                }
+                "block_third_party_cookies" => {
+                    s.config.block_third_party_cookies = value == "true" || value == "1";
+                }
+                "clear_on_exit" => {
+                    s.config.clear_on_exit = value == "true" || value == "1";
+                }
+                "history_enabled" => {
+                    let on = value == "true" || value == "1";
+                    s.config.history_enabled = on;
+                    s.history.enabled = on && !s.config.private_window;
+                }
+                "sleep_timeout_secs" => {
+                    if let Ok(secs) = value.parse::<u64>() {
+                        let clamped = secs.clamp(30, 86_400);
+                        s.config.sleep_timeout_secs = clamped;
+                        s.manager.set_sleep_timeout(Duration::from_secs(clamped));
+                    }
+                }
+                "memory_pressure_sleep_pct" => {
+                    if let Ok(pct) = value.parse::<u32>() {
+                        s.config.memory_pressure_sleep_pct = pct.min(99);
+                    }
+                }
+                _ => {}
+            }
+            save_config_if_allowed(&s.config);
+        });
+        sync_shared_ui_snapshot();
+        if theme_changed {
+            window::refresh_theme_ui();
+        }
+    });
+}
+
+pub fn reset_settings_section_api(section: String) {
+    dispatch_to_ui(move || {
+        let def = config::PersistedConfig::default();
+        let mut theme_changed = false;
+        with_state_mut(|s| {
+            match section.as_str() {
+                "general" => {
+                    s.config.search_engine_template = def.search_engine;
+                    s.config.locale = def.locale;
+                    s.config.session_restore = def.session_restore;
+                }
+                "privacy" => {
+                    s.config.https_first = def.https_first;
+                    s.https_first = HttpsFirstPolicy::new(def.https_first);
+                    s.config.block_third_party_cookies = def.block_third_party_cookies;
+                    s.config.clear_on_exit = def.clear_on_exit;
+                    s.config.history_enabled = def.history_enabled;
+                    s.history.enabled = def.history_enabled && !s.config.private_window;
+                }
+                "adblock" => {
+                    s.config.adblock_enabled = def.adblock_enabled;
+                    s.config.allowlist = def.allowlist;
+                }
+                "tabs" => {
+                    s.config.sleep_timeout_secs = def.sleep_timeout_secs;
+                    s.manager
+                        .set_sleep_timeout(Duration::from_secs(def.sleep_timeout_secs));
+                    s.config.memory_pressure_sleep_pct = def.memory_pressure_sleep_pct;
+                }
+                "appearance" => {
+                    s.config.theme = def.theme;
+                    theme_changed = true;
+                }
+                "agent" => {
+                    s.config.agent_allowed_domains = def.agent_allowed_domains;
+                    s.config.agent_denied_domains = def.agent_denied_domains;
+                }
+                _ => {}
+            }
+            save_config_if_allowed(&s.config);
+        });
+        sync_shared_ui_snapshot();
+        if theme_changed {
+            window::refresh_theme_ui();
+        }
+    });
+}
+
+pub fn agent_action_api(action: String) {
+    dispatch_to_ui(move || {
+        match action.as_str() {
+            "toggle" => toggle_agent_server(),
+            "kill" => {
+                if is_agent_running() {
+                    toggle_agent_server();
+                }
+            }
+            "pause" => {
+                let _ = toggle_pause_agent_task();
+            }
+            "stop" => {
+                let _ = stop_agent_task();
+            }
+            "copy_token" => copy_agent_token_to_clipboard(),
+            _ => {}
+        }
+        sync_shared_ui_snapshot();
+    });
 }
 
 pub fn init_config(cfg: AppConfig) {
@@ -293,6 +502,18 @@ pub fn move_tab_by(id: TabId, delta: isize) {
     let moved = with_state_mut(|s| s.manager.move_tab(id, delta));
     if moved {
         window::sync_tab_bar();
+    }
+}
+
+pub fn print_active_tab() {
+    let browser = with_state(|s| {
+        let active = s.manager.active_tab()?;
+        s.runtime.get(&active).and_then(|r| r.browser.clone())
+    });
+    if let Some(b) = browser
+        && let Some(host) = b.host()
+    {
+        host.print();
     }
 }
 

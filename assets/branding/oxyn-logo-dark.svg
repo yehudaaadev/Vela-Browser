@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 160" fill="none">
+  <rect x="16" y="16" width="128" height="128" rx="30" fill="#181C22"/>
+  <rect x="18" y="18" width="124" height="124" rx="28" stroke="#282E38" stroke-width="2.5"/>
+  <circle cx="80" cy="80" r="36" stroke="#4DA3FF" stroke-width="10"/>
+  <path d="M80 55 L100 80 L80 105 L60 80 Z" stroke="#2DD4BF" stroke-width="6.5" stroke-linejoin="round"/>
+  <circle cx="80" cy="80" r="5.5" fill="#E6EDF3"/>
+  <text x="172" y="98" fill="#E6EDF3" font-family="'Segoe UI Variable Display','Segoe UI',sans-serif" font-size="68" font-weight="600" letter-spacing="-1.5">Oxyn</text>
+</svg>

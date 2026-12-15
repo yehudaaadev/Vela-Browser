@@ -5,6 +5,7 @@ pub mod config;
 pub mod crash;
 pub mod i18n;
 pub mod icons;
+pub mod pages;
 pub mod scheme;
 pub mod tabs;
 pub mod theme;

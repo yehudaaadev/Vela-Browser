@@ -34,7 +34,8 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{
             EnableWindow, GetFocus, GetKeyState, SetFocus, VK_0, VK_1, VK_9, VK_A, VK_ADD,
             VK_CONTROL, VK_D, VK_ESCAPE, VK_F, VK_F5, VK_F6, VK_F11, VK_K, VK_L, VK_N,
-            VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_RETURN, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
+            VK_OEM_2, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_RETURN, VK_SHIFT, VK_SUBTRACT, VK_T,
+            VK_TAB, VK_W,
         },
         WindowsAndMessaging::{
             AppendMenuW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
@@ -156,6 +157,41 @@ thread_local! {
     static PENDING_CLIPBOARD_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+fn apply_app_window_icon(hwnd: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadImageW, WM_SETICON,
+    };
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("oxyn.ico"));
+    }
+    candidates.push(std::path::PathBuf::from("assets/branding/oxyn.ico"));
+    for path in candidates {
+        if path.is_file() {
+            let w = to_wide(&path.to_string_lossy());
+            let hicon = unsafe {
+                LoadImageW(
+                    ptr::null_mut(),
+                    w.as_ptr(),
+                    IMAGE_ICON,
+                    0,
+                    0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                )
+            };
+            if !hicon.is_null() {
+                unsafe {
+                    SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, hicon as LPARAM);
+                    SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, hicon as LPARAM);
+                }
+                break;
+            }
+        }
+    }
+}
+
 pub fn create_main_window() {
     let class_name = to_wide("OxynMainWindow");
     let window_title = to_wide("Oxyn");
@@ -201,6 +237,7 @@ pub fn create_main_window() {
         if win_dpi >= 96 {
             WINDOW_DPI.with(|c| c.set(win_dpi));
         }
+        apply_app_window_icon(hwnd);
         crate::theme::apply_window_titlebar_theme(hwnd, is_dark);
         ShowWindow(hwnd, SW_SHOW);
     }
@@ -306,6 +343,7 @@ pub fn show_confirm_dialog(title: &str, prompt: &str, domain: &str) -> ConfirmDe
     if dlg.is_null() {
         return ConfirmDecision::Deny;
     }
+    crate::theme::apply_window_titlebar_theme(dlg, current_palette().is_dark);
 
     let font = unsafe {
         CreateFontW(
@@ -1431,7 +1469,7 @@ unsafe extern "system" fn main_wnd_proc(
                         };
                         show_info_dialog("Oxyn Sandbox Status", msg);
                     }
-                    ID_BTN_SETTINGS => show_settings_dialog(),
+                    ID_BTN_SETTINGS => tabs::open_new_tab(Some("oxyn://settings")),
                     id if (ID_TAB_SELECT_BASE..ID_TAB_SELECT_BASE + TAB_ID_STRIDE).contains(&id) => {
                         let idx = (id - ID_TAB_SELECT_BASE) as usize;
                         let target = tabs::with_state(|s| s.tab_widgets.get(idx).map(|w| w.id));
@@ -1750,6 +1788,14 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
     }
     if vk == VK_F11 {
         toggle_fullscreen();
+        return true;
+    }
+    if is_ctrl_pressed() && !is_shift_pressed() && vk == VK_OEM_2 {
+        tabs::open_new_tab(Some("oxyn://shortcuts"));
+        return true;
+    }
+    if is_ctrl_pressed() && !is_shift_pressed() && vk == VK_P {
+        tabs::print_active_tab();
         return true;
     }
     if vk == VK_ESCAPE && FIND_BAR_OPEN.with(|c| c.get()) {

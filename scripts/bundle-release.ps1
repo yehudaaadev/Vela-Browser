@@ -63,5 +63,9 @@ Copy-Item $bootstrap -Destination (Join-Path $OutDir "oxyn-app.exe") -Force
 Copy-Item $dllSrc -Destination (Join-Path $OutDir "oxyn-app.dll") -Force
 Copy-Item (Join-Path $repoRoot "crates\oxyn-app\oxyn-app.exe.manifest") `
     -Destination (Join-Path $OutDir "oxyn-app.exe.manifest") -Force
+$icoSrc = Join-Path $repoRoot "assets\branding\oxyn.ico"
+if (Test-Path $icoSrc) {
+    Copy-Item $icoSrc -Destination (Join-Path $OutDir "oxyn.ico") -Force
+}
 
 Write-Host "Sandboxed bundle ready: $(Join-Path $OutDir 'oxyn-app.exe')"

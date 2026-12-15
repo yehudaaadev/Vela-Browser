@@ -1,7 +1,9 @@
 use std::{cell::Cell, sync::Arc};
 
 use cef::*;
-use oxyn_core::{downloads::DownloadStatus, history::HistoryRange, permissions::PermissionKind};
+#[cfg(test)]
+use oxyn_core::downloads::DownloadStatus;
+use oxyn_core::{history::HistoryRange, permissions::PermissionKind};
 
 use crate::{tabs, update};
 
@@ -277,22 +279,11 @@ fn route_oxyn_request(
 
     let snap = tabs::shared_ui_snapshot();
     let is_dark = snap.is_dark;
-    let sandbox_active = snap.sandbox_active;
-    let agent_on = snap.agent_on;
-    let safe_mode = snap.safe_mode;
-    let locale = snap.locale;
+    let locale = snap.locale.clone();
 
     match path {
-        "" | "newtab" => (
-            200,
-            "text/html",
-            render_newtab_html(is_dark, sandbox_active, agent_on, safe_mode, &locale),
-        ),
-        "welcome" => (
-            200,
-            "text/html",
-            render_welcome_html(is_dark, &locale),
-        ),
+        "" | "newtab" => (200, "text/html", crate::pages::render_newtab(&snap)),
+        "welcome" => (200, "text/html", crate::pages::render_welcome(&snap)),
         "api/welcome/complete" => {
             let engine = query_param(query_raw, "engine");
             let loc = query_param(query_raw, "locale");
@@ -300,24 +291,52 @@ fn route_oxyn_request(
             tabs::complete_first_run(tmpl, loc.as_deref());
             (200, "application/json", "{\"ok\":true}".to_string())
         }
+        "api/settings/set" => {
+            if let (Some(k), Some(v)) = (
+                query_param(query_raw, "key"),
+                query_param(query_raw, "value"),
+            ) {
+                tabs::apply_setting_api(k, v);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/settings/reset" => {
+            if let Some(sec) = query_param(query_raw, "section") {
+                tabs::reset_settings_section_api(sec);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/agent/action" => {
+            if let Some(op) = query_param(query_raw, "op") {
+                tabs::agent_action_api(op);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
         "about" => (
             200,
             "text/html",
-            render_about_html(
-                is_dark,
-                sandbox_active,
-                safe_mode,
-                update::configured_repo().is_some(),
-                &locale,
-            ),
+            crate::pages::render_about_enhanced(&snap, update::configured_repo().is_some()),
         ),
-        "bookmarks" => (200, "text/html", render_bookmarks_html(is_dark, &locale)),
+        "licenses" => (200, "text/html", crate::pages::render_licenses(&snap)),
+        "agent" => (200, "text/html", crate::pages::render_agent(&snap)),
+        "shortcuts" => (200, "text/html", crate::pages::render_shortcuts(&snap)),
+        "error" => {
+            let kind = query_param(query_raw, "kind").unwrap_or_else(|| "generic".to_string());
+            let target = query_param(query_raw, "url").unwrap_or_default();
+            let detail = query_param(query_raw, "detail").unwrap_or_default();
+            (
+                200,
+                "text/html",
+                crate::pages::render_error(&snap, &kind, &target, &detail),
+            )
+        }
+        "bookmarks" => (200, "text/html", crate::pages::render_bookmarks_clean(&snap)),
         "history" => {
             let q = query_param(query_raw, "q").unwrap_or_default();
             (200, "text/html", render_history_html(is_dark, &q, &locale))
         }
-        "downloads" => (200, "text/html", render_downloads_html(is_dark, &locale)),
-        "settings" => (200, "text/html", render_settings_html(is_dark, &locale)),
+        "downloads" => (200, "text/html", crate::pages::render_downloads_clean(&snap)),
+        "settings" => (200, "text/html", crate::pages::render_settings(&snap)),
         "https-warning" => {
             let target = query_param(query_raw, "url").unwrap_or_default();
             let host = query_param(query_raw, "host").unwrap_or_default();
@@ -506,6 +525,7 @@ fn search_engine_preset_template(id: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 fn render_welcome_html(is_dark: bool, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let en_sel = if locale_code != "id" { "selected" } else { "" };
@@ -543,6 +563,7 @@ fn render_welcome_html(is_dark: bool, locale_code: &str) -> String {
     )
 }
 
+#[cfg(test)]
 fn render_newtab_html(
     is_dark: bool,
     sandbox_active: bool,
@@ -589,6 +610,7 @@ fn render_newtab_html(
     )
 }
 
+#[cfg(test)]
 fn render_bookmarks_html(is_dark: bool, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let items = tabs::bookmarks_snapshot();
@@ -662,6 +684,7 @@ fn render_history_html(is_dark: bool, query: &str, locale_code: &str) -> String 
     )
 }
 
+#[cfg(test)]
 fn render_downloads_html(is_dark: bool, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let list = tabs::downloads_snapshot();
@@ -712,6 +735,7 @@ fn render_downloads_html(is_dark: bool, locale_code: &str) -> String {
     )
 }
 
+#[cfg(test)]
 fn render_settings_html(is_dark: bool, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let perms = tabs::permissions_snapshot();
@@ -845,6 +869,7 @@ fn render_crash_html(is_dark: bool, original_url: &str, reason: &str, locale_cod
     )
 }
 
+#[cfg(test)]
 fn render_about_html(
     is_dark: bool,
     sandbox_active: bool,

@@ -1,5 +1,5 @@
 #ifndef OxynVersion
-  #define OxynVersion "0.2.0"
+  #define OxynVersion "0.4.0"
 #endif
 
 [Setup]
@@ -7,6 +7,7 @@ AppId={{8D6B4A3E-1B6D-4B0A-9C37-8A4C72F5E1B0}
 AppName=Oxyn
 AppVersion={#OxynVersion}
 AppPublisher=Oxyn Project
+SetupIconFile=..\assets\branding\oxyn.ico
 DefaultDirName={localappdata}\Programs\Oxyn
 DefaultGroupName=Oxyn
 PrivilegesRequired=lowest
