@@ -78,9 +78,11 @@ jobs:
           }
           & $iscc "/DVelaVersion=$ver" "installer\oxyn.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-          Get-FileHash "$dist\*" -Algorithm SHA256 | ForEach-Object {
-            "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
-          } | Out-File -FilePath "$dist\SHA256SUMS.txt" -Encoding ascii
+          $sums = Get-ChildItem -Path $dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $sums | Out-File -FilePath "$dist\SHA256SUMS.txt" -Encoding ascii
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
