@@ -68,7 +68,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           $zipPath = "$dist\Vela-$ver-win64-portable.zip"
           Compress-Archive -Path "target\release\bundle\*" -DestinationPath $zipPath -Force
-          iscc "/DVelaVersion=$ver" "installer\oxyn.iss"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DVelaVersion=$ver" "installer\oxyn.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
           Get-FileHash "$dist\*" -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
           } | Out-File -FilePath "$dist\SHA256SUMS.txt" -Encoding ascii
