@@ -14,7 +14,7 @@ the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-ap
 - [docs/accessibility-report.md](docs/accessibility-report.md) — keyboard focus, UIA, High Contrast, and Narrator limitations
 - [docs/known-issues.md](docs/known-issues.md), [ROADMAP.md](ROADMAP.md), and [docs/release-checklist.md](docs/release-checklist.md)
 
-Stage 4–5 and post-beta (`0.4.0` dev) add daily-driver browsing (bookmarks + HTML import, local history, downloads manager, Find in page, session restore, shortcuts, permissions, context menu), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), stability & security hardening (atomic writes, `--safe-mode`, per-tab renderer crash isolation, local crash reports, hard agent isolation from `oxyn://` and private windows, clippy-clean CI + `cargo-audit` + nightly `cargo-fuzz` CI, Ed25519 + `WinVerifyTrust` signed update verification), performance work (async adblock init, per-host cosmetic CSS cache, memory-pressure-aware sleeping), accessibility & polish (`F6` focus cycling, `ODS_FOCUS` focus rings, native Win32 UIA `TabItem`/`Button` providers, Windows High Contrast & text scaling, first-run welcome with neutral search choice, full EN/ID i18n across internal pages and chrome menu), and agent task sessions (`task.start`/`task.status`/`task.end`, scoped domains, loop protection, Pause/Stop, `page.get_text` + `page.find`).
+Stage 4–7 (`0.4.0` dev) add daily-driver browsing (bookmarks + HTML import, local history, downloads manager, Find in page, direct Save as PDF via `print_to_pdf`, session restore, shortcuts, permissions, context menu, address bar local autocomplete, `Ctrl+Shift+A` Tab Search, Recently Closed submenu, HTML5 `<video>` fullscreen, per-profile single-instance Named Mutex + `WM_COPYDATA` URL forwarding, opt-in HKCU default-browser registration + clean uninstall checkbox), privacy defaults (third-party cookie blocking, HTTPS-first with warning page, referrer trimming, private windows, zero Oxyn telemetry), stability & security hardening (atomic writes, `--safe-mode`, per-tab renderer crash isolation, unclean-exit crash recovery banner, local crash reports, hard agent isolation from `oxyn://` and private windows, clippy-clean CI + `cargo-audit` + nightly `cargo-fuzz` CI, Ed25519 + `WinVerifyTrust` signed update verification), performance work (async adblock init, per-host cosmetic CSS cache, memory-pressure-aware sleeping), Direct2D visual chrome (`ID2D1HwndRenderTarget` + `ID2D1DCRenderTarget`, per-tab site favicons, custom rounded `WS_POPUP` menus replacing `TrackPopupMenu`), accessibility & polish (`F6` focus cycling, `ODS_FOCUS` focus rings, native Win32 UIA `TabItem`/`Button` providers, Windows High Contrast & text scaling, first-run welcome with neutral search choice, full EN/ID i18n across internal pages and chrome menu), and agent task sessions (`task.start`/`task.status`/`task.end`, scoped domains, loop protection, Pause/Stop, `page.get_text` + `page.find`).
 
 ## Current Features (Stages 1–3)
 
@@ -32,7 +32,7 @@ Stage 4–5 and post-beta (`0.4.0` dev) add daily-driver browsing (bookmarks + H
   - Strips common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `gbraid`,
     `wbraid`, `dclid`, `msclkid`, `mc_cid`, `mc_eid`, `yclid`, `igshid`, etc.)
     in `RequestHandler::on_before_browse`.
-  - Per-site allowlist button (`Blk: N` / `Off (N)`) and shortcut (`Ctrl+Shift+A`)
+  - Per-site allowlist button (`Blk: N` / `Off (N)`) and shortcut (`Ctrl+Shift+E`)
     persisted to `config.toml`, plus live blocked-request count for the active tab.
 - **Sleeping tabs (`oxyn-tabs`)**:
   - Tracks per-tab last-active timestamps and sleeps idle background tabs after a
@@ -143,7 +143,7 @@ agent_denied_domains = []
 ```
 
 - **CLI flags**:
-  - `--url=<url>` (repeatable): open one or more URLs as tabs on startup
+  - `--url=<url>` (repeatable) or positional `<url>` / local HTML/PDF file path: open one or more URLs as tabs on startup (forwarded via `WM_COPYDATA` to an existing Oxyn window sharing the same profile)
   - `--search-engine=<template>`: override search URL template (must include `{query}`)
   - `--sleep-timeout=<secs>`: override idle sleep timeout (`0` disables sleeping)
   - `--no-adblock`: disable ad/tracker blocking for this run
@@ -156,15 +156,17 @@ agent_denied_domains = []
 - **Keyboard shortcuts**:
   - `Ctrl+T` / `Ctrl+W`: New tab / Close tab
   - `Ctrl+Shift+T`: Reopen last closed tab
+  - `Ctrl+Shift+A`: Open Tab Search popup (open + recently closed tabs)
   - `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+1..9`: Switch tabs
-  - `Ctrl+L`: Focus and select the address bar
+  - `Ctrl+L`: Focus and select the address bar (with local autocomplete dropdown)
   - `Ctrl+D`: Bookmark active page (`oxyn://bookmarks`)
+  - `Ctrl+P` / `Ctrl+Shift+S`: Print current page / Direct Save as PDF
   - `Ctrl+F` / `Esc`: Find in page
   - `Ctrl+` `+`/`-`/`0`: Zoom in / out / reset
   - `F11`: Toggle fullscreen
   - `Ctrl+Shift+N`: Open isolated Private Window (no history, in-memory only, agent disabled)
   - `F5`: Reload active tab
-  - `Ctrl+Shift+A`: Toggle ad/tracker blocking allowlist for the current site
+  - `Ctrl+Shift+E`: Toggle ad/tracker blocking allowlist for the current site
   - `Ctrl+Shift+P`: Toggle pin on the active tab (pinned tabs never sleep)
   - `Ctrl+Shift+K`: Kill switch — immediately stop the agent server and revoke the session token
   - `Enter` (in address bar): Navigate to URL or run search query

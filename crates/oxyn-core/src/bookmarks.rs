@@ -12,6 +12,8 @@ pub struct Bookmark {
     pub url: String,
     pub title: String,
     pub added_at_unix: u64,
+    #[serde(default)]
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -46,11 +48,19 @@ impl BookmarksStore {
     }
 
     pub fn add(&mut self, url: &str, title: &str) -> Option<Bookmark> {
+        self.add_with_folder(url, title, "")
+    }
+
+    pub fn add_with_folder(&mut self, url: &str, title: &str, folder: &str) -> Option<Bookmark> {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty() {
             return None;
         }
-        if let Some(existing) = self.items.iter().find(|b| b.url == trimmed_url) {
+        let clean_folder = folder.trim().to_string();
+        if let Some(existing) = self.items.iter_mut().find(|b| b.url == trimmed_url) {
+            if existing.folder.is_empty() && !clean_folder.is_empty() {
+                existing.folder = clean_folder;
+            }
             return Some(existing.clone());
         }
         if self.next_id == 0 {
@@ -68,6 +78,7 @@ impl BookmarksStore {
             url: trimmed_url.to_string(),
             title: clean_title,
             added_at_unix: now_unix(),
+            folder: clean_folder,
         };
         self.items.push(item.clone());
         Some(item)

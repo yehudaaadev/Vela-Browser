@@ -7,7 +7,13 @@ use oxyn_core::{history::HistoryRange, permissions::PermissionKind};
 
 use crate::{tabs, update};
 
-const OXYN_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'";
+const OXYN_CSP: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self' vela:";
+const OXYN_SPA_CSP: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' vela:; font-src 'self'";
+const UI_INDEX_HTML: &str = include_str!("../../../ui/dist/index.html");
+const UI_APP_JS: &str = include_str!("../../../ui/dist/assets/app.js");
+const UI_INDEX_CSS: &str = include_str!("../../../ui/dist/assets/index.css");
+const UI_FAVICON_SVG: &str = include_str!("../../../branding/icons/favicon.svg");
+const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.md");
 pub const BUNDLED_CHROMIUM_RELEASE_DATE: &str = "2026-12-01";
 pub const DEFAULT_CHROMIUM_STALE_DAYS: u64 = 90;
 
@@ -65,33 +71,34 @@ pub fn register_oxyn_scheme(registrar: Option<&mut SchemeRegistrar>) {
     let Some(reg) = registrar else {
         return;
     };
-    let scheme = CefString::from("oxyn");
+    let scheme = CefString::from("vela");
     let options = (sys::cef_scheme_options_t::CEF_SCHEME_OPTION_STANDARD as i32)
         | (sys::cef_scheme_options_t::CEF_SCHEME_OPTION_SECURE as i32)
+        | (sys::cef_scheme_options_t::CEF_SCHEME_OPTION_CORS_ENABLED as i32)
         | (sys::cef_scheme_options_t::CEF_SCHEME_OPTION_FETCH_ENABLED as i32);
     reg.add_custom_scheme(Some(&scheme), options as ::std::os::raw::c_int);
 }
 
 pub fn register_oxyn_scheme_factory() {
-    let scheme = CefString::from("oxyn");
+    let scheme = CefString::from("vela");
     let mut factory = OxynSchemeHandlerFactory::new();
     register_scheme_handler_factory(Some(&scheme), None, Some(&mut factory));
 }
 
 pub fn is_internal_oxyn_url(url: &str) -> bool {
-    url.trim_start().to_ascii_lowercase().starts_with("oxyn://")
+    url.trim_start().to_ascii_lowercase().starts_with("vela://")
 }
 
-/// Pure gate for the scheme factory: decides whether an `oxyn://` resource may be served.
+/// Pure gate for the scheme factory: decides whether an `vela://` resource may be served.
 ///
-/// * A non-empty referrer must itself be an `oxyn://` page, so web content cannot
+/// * A non-empty referrer must itself be an `vela://` page, so web content cannot
 ///   embed/fetch internal pages (defence in depth with `on_before_browse`).
-/// * Sub-frames may only load `oxyn://api/` (used by internal pages), never page HTML.
+/// * Sub-frames may only load `vela://api/` (used by internal pages), never page HTML.
 fn may_serve_oxyn(referrer: &str, is_main_frame: bool, url: &str) -> bool {
     if !referrer.is_empty() && !is_internal_oxyn_url(referrer) {
         return false;
     }
-    if !is_main_frame && !url.to_ascii_lowercase().starts_with("oxyn://api/") {
+    if !is_main_frame && !url.to_ascii_lowercase().starts_with("vela://api/") {
         return false;
     }
     true
@@ -99,7 +106,7 @@ fn may_serve_oxyn(referrer: &str, is_main_frame: bool, url: &str) -> bool {
 
 /// Internal pages are short. Reject absurd URLs before parsing query parameters.
 const MAX_INTERNAL_URL_LEN: usize = 8192;
-/// Mutating `oxyn://api/` calls may carry a bookmark import; cap it at 4 MiB.
+/// Mutating `vela://api/` calls may carry a bookmark import; cap it at 4 MiB.
 const MAX_API_POST_BYTES: usize = 4 * 1024 * 1024;
 
 wrap_scheme_handler_factory! {
@@ -114,7 +121,7 @@ wrap_scheme_handler_factory! {
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             let scheme = scheme_name.map(|s| s.to_string()).unwrap_or_default();
-            if !scheme.eq_ignore_ascii_case("oxyn") {
+            if !scheme.eq_ignore_ascii_case("vela") {
                 return None;
             }
             let req = request?;
@@ -122,22 +129,42 @@ wrap_scheme_handler_factory! {
             let referrer = CefString::from(&req.referrer_url()).to_string();
             let is_main = frame.map(|f| f.is_main() != 0).unwrap_or(false);
 
-            // Prevent external web pages from embedding or fetching oxyn:// resources.
+            // Prevent external web pages from embedding or fetching vela:// resources.
             if !may_serve_oxyn(&referrer, is_main, &url) {
                 return None;
             }
 
             let method = CefString::from(&req.method()).to_string();
+            let is_options = method.eq_ignore_ascii_case("OPTIONS");
             let is_post = method.eq_ignore_ascii_case("POST");
-            let body_bytes = if is_post {
-                read_post_bytes(req)
+            let is_api = url.to_ascii_lowercase().starts_with("vela://api/");
+            let is_spa_asset = is_spa_route(&url);
+            let (status, mime, body) = if is_options && is_api {
+                (204, "text/plain", String::new())
             } else {
-                Vec::new()
+                let body_bytes = if is_post {
+                    read_post_bytes(req)
+                } else {
+                    Vec::new()
+                };
+                route_oxyn_request(&url, is_post, &body_bytes)
             };
-            let (status, mime, body) = route_oxyn_request(&url, is_post, &body_bytes);
+            let allow_origin = if is_api {
+                let from_ref = oxyn_origin_from_referrer(&referrer);
+                if from_ref.is_empty() {
+                    "*".to_string()
+                } else {
+                    from_ref
+                }
+            } else {
+                String::new()
+            };
             Some(OxynResourceHandler::new(
                 status,
                 mime.to_string(),
+                allow_origin,
+                is_spa_asset,
+                is_api,
                 Arc::new(body.into_bytes()),
                 Cell::new(0),
             ))
@@ -164,10 +191,27 @@ fn read_post_bytes(req: &mut Request) -> Vec<u8> {
     out
 }
 
+fn oxyn_origin_from_referrer(referrer: &str) -> String {
+    let trimmed = referrer.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("vela://")
+        .or_else(|| trimmed.strip_prefix("VELA://"))
+    {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if !host.is_empty() {
+            return format!("vela://{host}");
+        }
+    }
+    String::new()
+}
+
 wrap_resource_handler! {
     struct OxynResourceHandler {
         status: i32,
         mime: String,
+        allow_origin: String,
+        strict_csp: bool,
+        no_store: bool,
         body: Arc<Vec<u8>>,
         offset: Cell<usize>,
     }
@@ -196,11 +240,24 @@ wrap_resource_handler! {
                 let mime = CefString::from(self.mime.as_str());
                 resp.set_mime_type(Some(&mime));
                 let csp_name = CefString::from("Content-Security-Policy");
-                let csp_val = CefString::from(OXYN_CSP);
+                let csp_val = CefString::from(if self.strict_csp { OXYN_SPA_CSP } else { OXYN_CSP });
                 resp.set_header_by_name(Some(&csp_name), Some(&csp_val), 1);
                 let nosniff_name = CefString::from("X-Content-Type-Options");
                 let nosniff_val = CefString::from("nosniff");
                 resp.set_header_by_name(Some(&nosniff_name), Some(&nosniff_val), 1);
+                if self.no_store {
+                    let cc_name = CefString::from("Cache-Control");
+                    let cc_val = CefString::from("no-store");
+                    resp.set_header_by_name(Some(&cc_name), Some(&cc_val), 1);
+                }
+                if !self.allow_origin.is_empty() {
+                    let acao_name = CefString::from("Access-Control-Allow-Origin");
+                    let acao_val = CefString::from(self.allow_origin.as_str());
+                    resp.set_header_by_name(Some(&acao_name), Some(&acao_val), 1);
+                    let acam_name = CefString::from("Access-Control-Allow-Methods");
+                    let acam_val = CefString::from("POST, GET, OPTIONS");
+                    resp.set_header_by_name(Some(&acam_name), Some(&acam_val), 1);
+                }
             }
             if let Some(len) = response_length {
                 *len = self.body.len() as i64;
@@ -235,6 +292,66 @@ wrap_resource_handler! {
     }
 }
 
+fn extract_oxyn_path(raw_url: &str) -> (&str, &str) {
+    let trimmed = raw_url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("vela://")
+        .or_else(|| trimmed.strip_prefix("VELA://"))
+        .unwrap_or("");
+    let (path_raw, query_raw) = without_scheme
+        .split_once('?')
+        .map(|(p, q)| (p, q.split('#').next().unwrap_or("")))
+        .unwrap_or((without_scheme.split('#').next().unwrap_or(""), ""));
+    (path_raw.trim_end_matches('/'), query_raw)
+}
+
+fn is_spa_page_path(path: &str) -> bool {
+    matches!(
+        path,
+        "" | "newtab"
+            | "welcome"
+            | "settings"
+            | "bookmarks"
+            | "history"
+            | "downloads"
+            | "agent"
+            | "about"
+            | "licenses"
+            | "shortcuts"
+            | "error"
+            | "https-warning"
+            | "crash"
+            | "app"
+            | "app/index.html"
+    )
+}
+
+fn is_spa_route(raw_url: &str) -> bool {
+    let (path, _) = extract_oxyn_path(raw_url);
+    is_spa_page_path(path)
+        || path == "assets/app.js"
+        || path == "assets/index.css"
+        || path == "favicon.svg"
+        || path.ends_with("/assets/app.js")
+        || path.ends_with("/assets/index.css")
+        || path.ends_with("/favicon.svg")
+}
+
+fn is_read_only_api(path: &str) -> bool {
+    matches!(
+        path,
+        "api/bootstrap"
+            | "api/bookmarks"
+            | "api/history"
+            | "api/downloads"
+            | "api/agent-log"
+            | "api/about"
+            | "api/licenses"
+            | "api/chrome/profiles"
+            | "api/permissions"
+    )
+}
+
 fn route_oxyn_request(
     raw_url: &str,
     is_post: bool,
@@ -247,21 +364,12 @@ fn route_oxyn_request(
             "{\"ok\":false,\"error\":\"uri too long\"}".to_string(),
         );
     }
-    let trimmed = raw_url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("oxyn://")
-        .or_else(|| trimmed.strip_prefix("OXYN://"))
-        .unwrap_or("");
-    let (path_raw, query_raw) = without_scheme
-        .split_once('?')
-        .map(|(p, q)| (p, q.split('#').next().unwrap_or("")))
-        .unwrap_or((without_scheme.split('#').next().unwrap_or(""), ""));
-    let path = path_raw.trim_end_matches('/');
+    let (path, query_raw) = extract_oxyn_path(raw_url);
 
-    // Every state-changing route lives under `oxyn://api/`. Require POST so a plain
-    // GET (image tag, link, prefetch, typed URL) can never mutate browser data.
+    // Every state-changing route lives under `vela://api/`.
+    // Mutating routes require POST; read-only GET routes are allowed for internal vela:// pages.
     if path.starts_with("api/") {
-        if !is_post {
+        if !is_post && !is_read_only_api(path) {
             return (
                 405,
                 "application/json",
@@ -279,11 +387,177 @@ fn route_oxyn_request(
 
     let snap = tabs::shared_ui_snapshot();
     let is_dark = snap.is_dark;
-    let locale = snap.locale.clone();
+
+    if path == "assets/app.js" || path.ends_with("/assets/app.js") {
+        return (200, "application/javascript", UI_APP_JS.to_string());
+    }
+    if path == "assets/index.css" || path.ends_with("/assets/index.css") {
+        return (200, "text/css", UI_INDEX_CSS.to_string());
+    }
+    if path == "favicon.svg" || path.ends_with("/favicon.svg") {
+        return (200, "image/svg+xml", UI_FAVICON_SVG.to_string());
+    }
+    if is_spa_page_path(path) {
+        return (200, "text/html", UI_INDEX_HTML.to_string());
+    }
 
     match path {
-        "" | "newtab" => (200, "text/html", crate::pages::render_newtab(&snap)),
-        "welcome" => (200, "text/html", crate::pages::render_welcome(&snap)),
+        "api/bootstrap" => {
+            let json = serde_json::json!({
+                "is_dark": snap.is_dark,
+                "theme_mode": snap.theme_mode,
+                "sandbox_active": snap.sandbox_active,
+                "agent_on": snap.agent_on,
+                "agent_port": snap.agent_port,
+                "agent_task_paused": snap.agent_task_paused,
+                "agent_allowed_domains": snap.agent_allowed_domains,
+                "safe_mode": snap.safe_mode,
+                "locale": snap.locale,
+                "search_engine": snap.search_engine,
+                "adblock_enabled": snap.adblock_enabled,
+                "allowlist": snap.allowlist,
+                "https_first": snap.https_first,
+                "block_third_party_cookies": snap.block_third_party_cookies,
+                "clear_on_exit": snap.clear_on_exit,
+                "history_enabled": snap.history_enabled,
+                "sleep_timeout_secs": snap.sleep_timeout_secs,
+                "memory_pressure_sleep_pct": snap.memory_pressure_sleep_pct,
+                "total_blocked_session": snap.total_blocked_session,
+                "data_dir": snap.data_dir,
+                "default_browser_registered": snap.default_browser_registered,
+                "default_browser_active": snap.default_browser_active,
+                "auto_update_notify": snap.auto_update_notify,
+                "doh_provider": snap.doh_provider,
+                "proxy_mode": snap.proxy_mode,
+                "proxy_server": snap.proxy_server,
+            });
+            (200, "application/json", json.to_string())
+        }
+        "api/bookmarks" => {
+            let items: Vec<serde_json::Value> = if tabs::is_private_window() {
+                Vec::new()
+            } else {
+                tabs::bookmarks_snapshot()
+                    .into_iter()
+                    .map(|b| {
+                        serde_json::json!({
+                            "id": b.id,
+                            "title": b.title,
+                            "url": b.url,
+                            "folder": b.folder,
+                        })
+                    })
+                    .collect()
+            };
+            (200, "application/json", serde_json::json!({ "items": items }).to_string())
+        }
+        "api/history" => {
+            let q = query_param(query_raw, "q").unwrap_or_default();
+            let (enabled, entries) = if tabs::is_private_window() {
+                (false, Vec::new())
+            } else {
+                tabs::history_snapshot(&q)
+            };
+            let items: Vec<serde_json::Value> = entries
+                .into_iter()
+                .map(|h| {
+                    serde_json::json!({
+                        "title": h.title,
+                        "url": h.url,
+                        "visited_at": h.visited_at_unix,
+                    })
+                })
+                .collect();
+            (
+                200,
+                "application/json",
+                serde_json::json!({ "enabled": enabled, "items": items }).to_string(),
+            )
+        }
+        "api/downloads" => {
+            let items: Vec<serde_json::Value> = tabs::downloads_snapshot()
+                .into_iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "id": d.id,
+                        "url": d.url,
+                        "file_name": d.file_name,
+                        "full_path": d.full_path,
+                        "received_bytes": d.received_bytes,
+                        "total_bytes": d.total_bytes,
+                        "status": format!("{:?}", d.status),
+                    })
+                })
+                .collect();
+            (200, "application/json", serde_json::json!({ "items": items }).to_string())
+        }
+        "api/agent-log" => {
+            let entries = if tabs::is_private_window() {
+                Vec::new()
+            } else {
+                tabs::recent_audit_entries(50)
+            };
+            (200, "application/json", serde_json::json!({ "entries": entries }).to_string())
+        }
+        "api/about" => {
+            let cef_ver = format!(
+                "{}.{}.{}",
+                cef::sys::CEF_VERSION_MAJOR,
+                cef::sys::CEF_VERSION_MINOR,
+                cef::sys::CEF_VERSION_PATCH
+            );
+            let chrome_ver = format!(
+                "{}.{}.{}.{}",
+                cef::sys::CHROME_VERSION_MAJOR,
+                cef::sys::CHROME_VERSION_MINOR,
+                cef::sys::CHROME_VERSION_BUILD,
+                cef::sys::CHROME_VERSION_PATCH
+            );
+            let json = serde_json::json!({
+                "oxyn_version": env!("CARGO_PKG_VERSION"),
+                "cef_version": cef_ver,
+                "chromium_version": chrome_ver,
+                "chromium_release_date": BUNDLED_CHROMIUM_RELEASE_DATE,
+                "chromium_age_days": chromium_age_days(),
+                "stale_days_threshold": DEFAULT_CHROMIUM_STALE_DAYS,
+                "update_enabled": update::configured_repo().is_some(),
+            });
+            (200, "application/json", json.to_string())
+        }
+        "api/licenses" => (
+            200,
+            "application/json",
+            serde_json::json!({ "notices": THIRD_PARTY_NOTICES }).to_string(),
+        ),
+        "api/chrome/profiles" => {
+            let profiles = if tabs::is_private_window() {
+                Vec::new()
+            } else {
+                tabs::chrome_profiles_snapshot()
+            };
+            (
+                200,
+                "application/json",
+                serde_json::json!({ "profiles": profiles }).to_string(),
+            )
+        }
+        "api/chrome/import" => {
+            let profile = query_param(query_raw, "profile").unwrap_or_default();
+            let bookmarks = query_param(query_raw, "bookmarks").as_deref() != Some("false");
+            let google_signin = query_param(query_raw, "google_signin").as_deref() == Some("true");
+            match tabs::import_from_chrome_profile(&profile, bookmarks, google_signin) {
+                Ok(added) => (
+                    200,
+                    "application/json",
+                    serde_json::json!({ "ok": true, "added": added }).to_string(),
+                ),
+                Err(err) => (
+                    400,
+                    "application/json",
+                    serde_json::json!({ "ok": false, "error": err }).to_string(),
+                ),
+            }
+        }
         "api/welcome/complete" => {
             let engine = query_param(query_raw, "engine");
             let loc = query_param(query_raw, "locale");
@@ -312,48 +586,13 @@ fn route_oxyn_request(
             }
             (200, "application/json", "{\"ok\":true}".to_string())
         }
-        "about" => (
-            200,
-            "text/html",
-            crate::pages::render_about_enhanced(&snap, update::configured_repo().is_some()),
-        ),
-        "licenses" => (200, "text/html", crate::pages::render_licenses(&snap)),
-        "agent" => (200, "text/html", crate::pages::render_agent(&snap)),
-        "shortcuts" => (200, "text/html", crate::pages::render_shortcuts(&snap)),
-        "error" => {
-            let kind = query_param(query_raw, "kind").unwrap_or_else(|| "generic".to_string());
-            let target = query_param(query_raw, "url").unwrap_or_default();
-            let detail = query_param(query_raw, "detail").unwrap_or_default();
-            (
-                200,
-                "text/html",
-                crate::pages::render_error(&snap, &kind, &target, &detail),
-            )
+        "api/default-browser/register" => {
+            tabs::register_default_browser_api();
+            (200, "application/json", "{\"ok\":true}".to_string())
         }
-        "bookmarks" => (200, "text/html", crate::pages::render_bookmarks_clean(&snap)),
-        "history" => {
-            let q = query_param(query_raw, "q").unwrap_or_default();
-            (200, "text/html", render_history_html(is_dark, &q, &locale))
-        }
-        "downloads" => (200, "text/html", crate::pages::render_downloads_clean(&snap)),
-        "settings" => (200, "text/html", crate::pages::render_settings(&snap)),
-        "https-warning" => {
-            let target = query_param(query_raw, "url").unwrap_or_default();
-            let host = query_param(query_raw, "host").unwrap_or_default();
-            (
-                200,
-                "text/html",
-                render_https_warning_html(is_dark, &target, &host, &locale),
-            )
-        }
-        "crash" => {
-            let target = query_param(query_raw, "url").unwrap_or_default();
-            let reason = query_param(query_raw, "reason").unwrap_or_default();
-            (
-                200,
-                "text/html",
-                render_crash_html(is_dark, &target, &reason, &locale),
-            )
+        "api/default-browser/unregister" => {
+            tabs::unregister_default_browser_api();
+            (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/https/bypass" => {
             if let Some(host) = query_param(query_raw, "host") {
@@ -363,6 +602,50 @@ fn route_oxyn_request(
         }
         "api/privacy/clear" => {
             tabs::clear_browsing_data();
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/permissions" => {
+            let store = tabs::permissions_snapshot();
+            let mut entries = Vec::new();
+            for (origin, kinds) in store.entries {
+                for (kind, decision) in kinds {
+                    let kind_id = match kind {
+                        oxyn_core::permissions::PermissionKind::Camera => "camera",
+                        oxyn_core::permissions::PermissionKind::Microphone => "microphone",
+                        oxyn_core::permissions::PermissionKind::Geolocation => "geolocation",
+                        oxyn_core::permissions::PermissionKind::Notifications => "notifications",
+                    };
+                    let dec = match decision {
+                        oxyn_core::permissions::PermissionDecision::Allow => "allow",
+                        oxyn_core::permissions::PermissionDecision::Deny => "deny",
+                    };
+                    entries.push(serde_json::json!({
+                        "origin": origin,
+                        "kind": kind_id,
+                        "decision": dec,
+                    }));
+                }
+            }
+            (200, "application/json", serde_json::json!({ "entries": entries }).to_string())
+        }
+        "api/permissions/revoke" => {
+            let origin = query_param(query_raw, "origin").unwrap_or_default();
+            let kind = match query_param(query_raw, "kind").as_deref() {
+                Some("camera") => Some(oxyn_core::permissions::PermissionKind::Camera),
+                Some("microphone") => Some(oxyn_core::permissions::PermissionKind::Microphone),
+                Some("geolocation") => Some(oxyn_core::permissions::PermissionKind::Geolocation),
+                Some("notifications") => Some(oxyn_core::permissions::PermissionKind::Notifications),
+                _ => None,
+            };
+            if !origin.is_empty()
+                && let Some(k) = kind
+            {
+                tabs::remove_permission(&origin, k);
+            }
+            (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/permissions/clear" => {
+            tabs::clear_all_permissions();
             (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/bookmarks/remove" => {
@@ -440,7 +723,7 @@ fn route_oxyn_request(
         _ => (
             404,
             "text/html",
-            render_placeholder_html(is_dark, "Not Found", "Unknown internal Oxyn page."),
+            render_placeholder_html(is_dark, "Not Found", "Unknown internal Vela page."),
         ),
     }
 }
@@ -499,7 +782,8 @@ fn html_esc(s: &str) -> String {
 
 /// Escapes a URL for an `href` and refuses anything that is not http(s).
 /// Internal pages render stored URLs; a `javascript:`/`data:` value must never
-/// become a clickable link inside the `oxyn://` origin.
+/// become a clickable link inside the `vela://` origin.
+#[cfg(test)]
 fn safe_href(url: &str) -> String {
     let lower = url.trim_start().to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -548,7 +832,7 @@ fn render_welcome_html(is_dark: bool, locale_code: &str) -> String {
          <p><select id=\"loc\"><option value=\"en\" {en_sel}>English</option><option value=\"id\" {id_sel}>Bahasa Indonesia</option></select></p>\
          <p><button id=\"save\">{btn}</button></p>\
          <script>\
-         document.getElementById('save').addEventListener('click',()=>{{const sel=document.querySelector('input[name=\"eng\"]:checked');const eng=sel?sel.value:'duckduckgo';const loc=document.getElementById('loc').value;fetch('oxyn://api/welcome/complete?engine='+encodeURIComponent(eng)+'&locale='+encodeURIComponent(loc),{{method:'POST'}}).then(()=>{{location.href='oxyn://newtab';}});}});\
+         document.getElementById('save').addEventListener('click',()=>{{const sel=document.querySelector('input[name=\"eng\"]:checked');const eng=sel?sel.value:'duckduckgo';const loc=document.getElementById('loc').value;fetch('vela://api/welcome/complete?engine='+encodeURIComponent(eng)+'&locale='+encodeURIComponent(loc),{{method:'POST'}}).then(()=>{{location.href='vela://newtab';}});}});\
          </script></div></body></html>",
         title = html_esc(tr.welcome_title),
         css = base_css(is_dark),
@@ -593,7 +877,7 @@ fn render_newtab_html(
          <p>{tagline}</p>\
          <p><span class=\"pill\">{sbx}</span><span class=\"pill\">{agent}</span>{safe}</p>\
          <p>{shortcuts}: <code>Ctrl+T</code>, <code>Ctrl+W</code>, <code>Ctrl+D</code>, <code>Ctrl+F</code>, <code>F6</code>, <code>Ctrl+Shift+K</code>.</p>\
-         <p><a href=\"oxyn://bookmarks\">{bm}</a> · <a href=\"oxyn://history\">{hist}</a> · <a href=\"oxyn://downloads\">{dl}</a> · <a href=\"oxyn://settings\">{set}</a> · <a href=\"oxyn://about\">{about}</a></p>\
+         <p><a href=\"vela://bookmarks\">{bm}</a> · <a href=\"vela://history\">{hist}</a> · <a href=\"vela://downloads\">{dl}</a> · <a href=\"vela://settings\">{set}</a> · <a href=\"vela://about\">{about}</a></p>\
          </div></body></html>",
         title = html_esc(tr.newtab_title),
         css = base_css(is_dark),
@@ -618,7 +902,7 @@ fn render_bookmarks_html(is_dark: bool, locale_code: &str) -> String {
     for b in items {
         rows.push_str(&format!(
             "<div class=\"row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;opacity:.7\">{u}</div></div>\
-             <button onclick=\"fetch('oxyn://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">{rm}</button></div>",
+             <button onclick=\"fetch('vela://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">{rm}</button></div>",
             id = b.id,
             u = safe_href(&b.url),
             t = html_esc(&b.title),
@@ -632,7 +916,7 @@ fn render_bookmarks_html(is_dark: bool, locale_code: &str) -> String {
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
          <body><div class=\"card\"><h1>{heading}</h1>\
          <p>{imp_lbl} <input type=\"file\" id=\"imp\" accept=\".html,.htm\"> \
-         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('oxyn://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">{imp_btn}</button></p>\
+         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('vela://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">{imp_btn}</button></p>\
          {rows}</div></body></html>",
         title = html_esc(tr.bookmarks_title),
         css = base_css(is_dark),
@@ -642,6 +926,7 @@ fn render_bookmarks_html(is_dark: bool, locale_code: &str) -> String {
     )
 }
 
+#[cfg(test)]
 fn render_history_html(is_dark: bool, query: &str, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let (enabled, entries) = tabs::history_snapshot(query);
@@ -662,12 +947,12 @@ fn render_history_html(is_dark: bool, query: &str, locale_code: &str) -> String 
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{css}</style></head>\
          <body><div class=\"card\"><h1>{heading}</h1>\
          <p><input type=\"text\" id=\"q\" value=\"{q}\" placeholder=\"{ph}\"> \
-         <button onclick=\"location.href='oxyn://history?q='+encodeURIComponent(document.getElementById('q').value)\">{search}</button> \
-         <button onclick=\"fetch('oxyn://api/history/toggle?enabled={next_enabled}',{{method:'POST'}}).then(()=>location.reload())\">{toggle_label}</button></p>\
-         <p>{clear_lbl} <button onclick=\"fetch('oxyn://api/history/clear?range=1h',{{method:'POST'}}).then(()=>location.reload())\">{c1h}</button> \
-         <button onclick=\"fetch('oxyn://api/history/clear?range=24h',{{method:'POST'}}).then(()=>location.reload())\">{c24h}</button> \
-         <button onclick=\"fetch('oxyn://api/history/clear?range=7d',{{method:'POST'}}).then(()=>location.reload())\">{c7d}</button> \
-         <button onclick=\"fetch('oxyn://api/history/clear?range=all',{{method:'POST'}}).then(()=>location.reload())\">{call}</button></p>\
+         <button onclick=\"location.href='vela://history?q='+encodeURIComponent(document.getElementById('q').value)\">{search}</button> \
+         <button onclick=\"fetch('vela://api/history/toggle?enabled={next_enabled}',{{method:'POST'}}).then(()=>location.reload())\">{toggle_label}</button></p>\
+         <p>{clear_lbl} <button onclick=\"fetch('vela://api/history/clear?range=1h',{{method:'POST'}}).then(()=>location.reload())\">{c1h}</button> \
+         <button onclick=\"fetch('vela://api/history/clear?range=24h',{{method:'POST'}}).then(()=>location.reload())\">{c24h}</button> \
+         <button onclick=\"fetch('vela://api/history/clear?range=7d',{{method:'POST'}}).then(()=>location.reload())\">{c7d}</button> \
+         <button onclick=\"fetch('vela://api/history/clear?range=all',{{method:'POST'}}).then(()=>location.reload())\">{call}</button></p>\
          {rows}</div></body></html>",
         title = html_esc(tr.history_title),
         css = base_css(is_dark),
@@ -701,13 +986,13 @@ fn render_downloads_html(is_dark: bool, locale_code: &str) -> String {
         };
         let actions = match d.status {
             DownloadStatus::InProgress => format!(
-                "<button onclick=\"fetch('oxyn://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">{}</button>",
+                "<button onclick=\"fetch('vela://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">{}</button>",
                 d.id,
                 html_esc(tr.btn_cancel)
             ),
             DownloadStatus::Completed => format!(
-                "<button onclick=\"fetch('oxyn://api/downloads/open?id={}',{{method:'POST'}})\">{}</button> \
-                 <button onclick=\"fetch('oxyn://api/downloads/folder?id={}',{{method:'POST'}})\">{}</button>",
+                "<button onclick=\"fetch('vela://api/downloads/open?id={}',{{method:'POST'}})\">{}</button> \
+                 <button onclick=\"fetch('vela://api/downloads/folder?id={}',{{method:'POST'}})\">{}</button>",
                 d.id,
                 html_esc(tr.btn_open_file),
                 d.id,
@@ -770,13 +1055,13 @@ fn render_settings_html(is_dark: bool, locale_code: &str) -> String {
          <h2>{perms_h}</h2>\
          {perm_rows}\
          <h2>{priv_h}</h2>\
-         <p><button onclick=\"fetch('oxyn://api/privacy/clear',{{method:'POST'}}).then(()=>alert('{clear_done}'))\">{clear_btn}</button></p>\
+         <p><button onclick=\"fetch('vela://api/privacy/clear',{{method:'POST'}}).then(()=>alert('{clear_done}'))\">{clear_btn}</button></p>\
          <p style=\"margin-top:16px\">{pw_note}</p>\
          </div>\
          <script>(function(){{\
             document.querySelectorAll('.oxyn-perm-remove').forEach(function(btn){{\
                 btn.addEventListener('click',function(){{\
-                    fetch('oxyn://api/permissions/remove?origin='+encodeURIComponent(btn.dataset.origin)+'&kind='+encodeURIComponent(btn.dataset.kind),{{method:'POST'}}).then(function(){{location.reload();}});\
+                    fetch('vela://api/permissions/remove?origin='+encodeURIComponent(btn.dataset.origin)+'&kind='+encodeURIComponent(btn.dataset.kind),{{method:'POST'}}).then(function(){{location.reload();}});\
                 }});\
             }});\
          }})();</script></body></html>",
@@ -792,13 +1077,14 @@ fn render_settings_html(is_dark: bool, locale_code: &str) -> String {
     )
 }
 
+#[cfg(test)]
 fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let safe_url = html_esc(http_url);
     let safe_host = html_esc(host);
     // Only a plain http(s) target may be resumed. The target is passed through data
     // attributes (never interpolated into a JS string), so quotes in the URL cannot
-    // break out of the click handler and run script in the oxyn:// origin.
+    // break out of the click handler and run script in the vela:// origin.
     let proceed = if http_url.trim_start().to_ascii_lowercase().starts_with("http://") {
         format!(
             "<button id=\"oxyn-proceed\" data-host=\"{safe_host}\" data-url=\"{safe_url}\">{}</button>",
@@ -818,7 +1104,7 @@ fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str, locale_c
             if(back)back.addEventListener('click',function(){{history.back();}});\
             var b=document.getElementById('oxyn-proceed');\
             if(b)b.addEventListener('click',function(){{\
-                fetch('oxyn://api/https/bypass?host='+encodeURIComponent(b.dataset.host),{{method:'POST'}}).then(function(){{\
+                fetch('vela://api/https/bypass?host='+encodeURIComponent(b.dataset.host),{{method:'POST'}}).then(function(){{\
                     location.href=b.dataset.url;\
                 }});\
             }});\
@@ -833,6 +1119,7 @@ fn render_https_warning_html(is_dark: bool, http_url: &str, host: &str, locale_c
     )
 }
 
+#[cfg(test)]
 fn render_crash_html(is_dark: bool, original_url: &str, reason: &str, locale_code: &str) -> String {
     let tr = crate::i18n::strings_for_code(locale_code);
     let safe_url = html_esc(original_url);
@@ -856,7 +1143,7 @@ fn render_crash_html(is_dark: bool, original_url: &str, reason: &str, locale_cod
          <body><div class=\"card\"><h1>{heading}</h1>\
          <p>{safe_reason}. {iso_note}</p>\
          <p>{page_lbl} <code>{safe_url}</code></p>\
-         <p>{reload} <a class=\"btn\" href=\"oxyn://newtab\">{open_nt}</a></p>\
+         <p>{reload} <a class=\"btn\" href=\"vela://newtab\">{open_nt}</a></p>\
          <p style=\"font-size:12px;opacity:.7\">{tips}</p>\
          </div></body></html>",
         title = html_esc(tr.crash_title),
@@ -918,10 +1205,10 @@ fn render_about_html(
             var r=document.getElementById('oxyn-upd-res');\
             if(b)b.addEventListener('click',function(){{\
                b.disabled=true;r.textContent='Checking…';\
-               fetch('oxyn://api/update/check',{{method:'POST'}}).then(function(){{\
+               fetch('vela://api/update/check',{{method:'POST'}}).then(function(){{\
                   var n=0;\
                   var t=setInterval(function(){{\
-                     n++;fetch('oxyn://api/update/status',{{method:'POST'}}).then(function(x){{return x.json();}}).then(function(s){{\
+                     n++;fetch('vela://api/update/status',{{method:'POST'}}).then(function(x){{return x.json();}}).then(function(s){{\
                         if(s.checking||(s.idle&&n<3))return;\
                         clearInterval(t);b.disabled=false;\
                         if(s.disabled)r.textContent='disabled';\
@@ -966,9 +1253,9 @@ fn render_about_html(
 
 fn render_placeholder_html(is_dark: bool, title: &str, message: &str) -> String {
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title} - Oxyn</title><style>{css}</style></head>\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title} - Vela</title><style>{css}</style></head>\
          <body><div class=\"card\"><h1>{title}</h1><p>{message}</p>\
-         <p><a href=\"oxyn://newtab\">Back to New Tab</a></p></div></body></html>",
+         <p><a href=\"vela://newtab\">Back to New Tab</a></p></div></body></html>",
         title = html_esc(title),
         css = base_css(is_dark),
         message = html_esc(message)
@@ -1001,7 +1288,7 @@ mod tests {
         assert!(render_history_html(true, "", "id").contains("Riwayat"));
         assert!(render_downloads_html(true, "id").contains("Unduhan"));
         assert!(render_settings_html(true, "id").contains("Pengaturan"));
-        assert!(render_about_html(true, true, false, false, "id").contains("Tentang Oxyn"));
+        assert!(render_about_html(true, true, false, false, "id").contains("Tentang Vela"));
     }
 
     #[test]
@@ -1019,33 +1306,33 @@ mod tests {
     #[test]
     fn api_routes_refuse_get_and_unknown_api_is_404() {
         let (status, _mime, body) =
-            route_oxyn_request("oxyn://api/downloads/cancel?id=1", false, b"");
+            route_oxyn_request("vela://api/downloads/cancel?id=1", false, b"");
         assert_eq!(status, 405);
         assert!(body.contains("method not allowed"));
 
-        let (status, _, _) = route_oxyn_request("oxyn://api/downloads/cancel?id=1", true, b"");
+        let (status, _, _) = route_oxyn_request("vela://api/downloads/cancel?id=1", true, b"");
         assert_eq!(status, 200);
 
-        let (status, _, _) = route_oxyn_request("oxyn://api/does-not-exist", true, b"");
+        let (status, _, _) = route_oxyn_request("vela://api/does-not-exist", true, b"");
         assert_eq!(status, 404);
 
-        let too_long = format!("oxyn://history?q={}", "a".repeat(MAX_INTERNAL_URL_LEN));
+        let too_long = format!("vela://history?q={}", "a".repeat(MAX_INTERNAL_URL_LEN));
         let (status, _, _) = route_oxyn_request(&too_long, false, b"");
         assert_eq!(status, 414);
     }
 
     #[test]
     fn scheme_factory_gate_blocks_web_referrers_and_internal_subframes() {
-        // Web page embedding/fetching oxyn:// pages.
-        assert!(!may_serve_oxyn("https://evil.example/", true, "oxyn://bookmarks"));
-        assert!(!may_serve_oxyn("https://evil.example/", false, "oxyn://api/privacy/clear"));
+        // Web page embedding/fetching vela:// pages.
+        assert!(!may_serve_oxyn("https://evil.example/", true, "vela://bookmarks"));
+        assert!(!may_serve_oxyn("https://evil.example/", false, "vela://api/privacy/clear"));
         // Typed navigation has no referrer.
-        assert!(may_serve_oxyn("", true, "oxyn://newtab"));
+        assert!(may_serve_oxyn("", true, "vela://newtab"));
         // Internal pages may use the api from a subframe, but not render page HTML.
-        assert!(may_serve_oxyn("oxyn://bookmarks", false, "oxyn://api/bookmarks/remove"));
-        assert!(!may_serve_oxyn("oxyn://bookmarks", false, "oxyn://settings"));
+        assert!(may_serve_oxyn("vela://bookmarks", false, "vela://api/bookmarks/remove"));
+        assert!(!may_serve_oxyn("vela://bookmarks", false, "vela://settings"));
         // Internal main-frame navigation is fine.
-        assert!(may_serve_oxyn("oxyn://newtab", true, "oxyn://settings"));
+        assert!(may_serve_oxyn("vela://newtab", true, "vela://settings"));
     }
 
     #[test]
@@ -1088,15 +1375,106 @@ mod tests {
     #[test]
     fn welcome_page_does_not_preselect_search_engine_and_newtab_supports_en_id() {
         let welcome_en = render_welcome_html(true, "en");
-        assert!(welcome_en.contains("Welcome to Oxyn"));
+        assert!(welcome_en.contains("Welcome to Vela"));
         assert!(!welcome_en.contains(" checked"));
         let welcome_id = render_welcome_html(false, "id");
-        assert!(welcome_id.contains("Selamat Datang di Oxyn"));
+        assert!(welcome_id.contains("Selamat Datang di Vela"));
 
         let nt_en = render_newtab_html(true, true, false, false, "en");
-        assert!(nt_en.contains("New Tab - Oxyn"));
+        assert!(nt_en.contains("New Tab - Vela"));
         let nt_id = render_newtab_html(true, true, false, false, "id");
-        assert!(nt_id.contains("Tab Baru - Oxyn"));
+        assert!(nt_id.contains("Tab Baru - Vela"));
         assert!(nt_id.contains("Markah"));
+    }
+
+    #[test]
+    fn spa_routes_enforce_strict_csp_and_serve_embedded_assets() {
+        assert!(!OXYN_SPA_CSP.contains("unsafe-inline"));
+        assert!(OXYN_SPA_CSP.contains("script-src 'self'"));
+        assert!(OXYN_SPA_CSP.contains("style-src 'self'"));
+        assert!(OXYN_SPA_CSP.contains("img-src 'self' data:"));
+
+        for url in [
+            "vela://newtab",
+            "vela://settings",
+            "vela://bookmarks",
+            "vela://history?q=rust",
+            "vela://downloads",
+            "vela://agent",
+            "vela://about",
+            "vela://licenses",
+            "vela://shortcuts",
+            "vela://welcome",
+            "vela://error?kind=cert&url=https://expired.badssl.com/",
+            "vela://https-warning?url=http://example.com/&host=example.com",
+            "vela://crash?url=https://example.com/&reason=oom",
+            "vela://app/",
+        ] {
+            assert!(is_spa_route(url), "expected strict SPA CSP for {url}");
+            let (status, mime, body) = route_oxyn_request(url, false, b"");
+            assert_eq!(status, 200, "unexpected status for {url}");
+            assert_eq!(mime, "text/html");
+            assert!(body.contains("/assets/app.js"));
+        }
+
+        for asset_url in [
+            "vela://app/assets/app.js",
+            "vela://settings/assets/app.js",
+            "vela://settings/assets/index.css",
+        ] {
+            assert!(is_spa_route(asset_url));
+            let (status, _, body) = route_oxyn_request(asset_url, false, b"");
+            assert_eq!(status, 200);
+            assert!(!body.is_empty());
+        }
+    }
+
+    #[test]
+    fn http_origin_cannot_access_oxyn_api_and_read_only_api_allows_get() {
+        for origin in ["http://127.0.0.1:8080/", "http://example.com/", "https://evil.example/"] {
+            for target in [
+                "vela://api/history",
+                "vela://api/bookmarks",
+                "vela://api/bootstrap",
+                "vela://api/downloads",
+                "vela://api/agent-log",
+                "vela://api/about",
+                "vela://api/licenses",
+                "vela://api/chrome/profiles",
+            ] {
+                assert!(
+                    !may_serve_oxyn(origin, true, target),
+                    "main-frame {origin} -> {target} must be rejected"
+                );
+                assert!(
+                    !may_serve_oxyn(origin, false, target),
+                    "sub-frame {origin} -> {target} must be rejected"
+                );
+            }
+        }
+
+        for api_url in [
+            "vela://api/bootstrap",
+            "vela://api/bookmarks",
+            "vela://api/history",
+            "vela://api/downloads",
+            "vela://api/agent-log",
+            "vela://api/about",
+            "vela://api/licenses",
+            "vela://api/chrome/profiles",
+        ] {
+            assert!(may_serve_oxyn("vela://settings", false, api_url));
+            let (status, mime, body) = route_oxyn_request(api_url, false, b"");
+            assert_eq!(status, 200, "GET {api_url} should succeed");
+            assert_eq!(mime, "application/json");
+            assert!(serde_json::from_str::<serde_json::Value>(&body).is_ok());
+        }
+        let (status, _, body) = route_oxyn_request(
+            "vela://api/chrome/import?profile=../evil&bookmarks=true",
+            true,
+            b"",
+        );
+        assert_eq!(status, 400);
+        assert!(body.contains("invalid Chrome profile"));
     }
 }

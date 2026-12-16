@@ -1,7 +1,7 @@
-//! Single source of truth for Oxyn Stage 6 design tokens.
+//! Single source of truth for Vela Stage 6 design tokens.
 //!
 //! Shared between the native Win32 chrome (`theme.rs`, `window.rs`) and every
-//! `oxyn://` internal page (`scheme.rs`) via CSS custom properties (`--ox-*`).
+//! `vela://` internal page (`scheme.rs`) via CSS custom properties (`--ox-*`).
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
@@ -41,6 +41,10 @@ pub const NAV_BAR_HEIGHT_96: i32 = 42;
 pub const STALE_BANNER_HEIGHT_96: i32 = 32;
 pub const TOOLBAR_BTN_SIZE_96: i32 = 30;
 pub const ADDR_BAR_HEIGHT_96: i32 = 30;
+pub const RAIL_EXPANDED_WIDTH_96: i32 = 236;
+pub const RAIL_COLLAPSED_WIDTH_96: i32 = 56;
+pub const VIEWPORT_BEZEL_96: i32 = 8;
+pub const RAIL_TAB_ROW_HEIGHT_96: i32 = 34;
 
 // Typography base heights (at 96 DPI)
 pub const FONT_CAPTION_PX: i32 = 11;
@@ -108,50 +112,50 @@ impl DesignTokens {
     pub const fn light() -> Self {
         Self {
             is_dark: false,
-            bg_canvas: Rgb(244, 246, 248),
+            bg_canvas: Rgb(245, 246, 250),
             bg_surface: Rgb(255, 255, 255),
-            bg_surface_subtle: Rgb(234, 238, 242),
-            bg_surface_hover: Rgb(225, 230, 236),
-            bg_surface_pressed: Rgb(212, 219, 227),
-            border_subtle: Rgb(216, 222, 230),
-            border_strong: Rgb(184, 194, 206),
-            text_primary: Rgb(22, 27, 34),
-            text_secondary: Rgb(82, 93, 106),
-            text_muted: Rgb(110, 119, 129),
-            accent_primary: Rgb(11, 102, 212),
-            accent_subtle: Rgb(231, 241, 253),
+            bg_surface_subtle: Rgb(235, 237, 242),
+            bg_surface_hover: Rgb(227, 230, 238),
+            bg_surface_pressed: Rgb(217, 221, 231),
+            border_subtle: Rgb(226, 229, 236),
+            border_strong: Rgb(203, 208, 219),
+            text_primary: Rgb(24, 27, 36),
+            text_secondary: Rgb(90, 97, 114),
+            text_muted: Rgb(132, 139, 156),
+            accent_primary: Rgb(59, 108, 245),
+            accent_subtle: Rgb(236, 241, 254),
             text_on_accent: Rgb(255, 255, 255),
-            semantic_success: Rgb(26, 127, 55),
-            semantic_warning: Rgb(154, 103, 0),
-            semantic_danger: Rgb(207, 34, 46),
-            agent_tint: Rgb(230, 244, 241),
-            agent_accent: Rgb(13, 122, 111),
-            private_tint: Rgb(240, 235, 248),
+            semantic_success: Rgb(22, 163, 74),
+            semantic_warning: Rgb(202, 138, 4),
+            semantic_danger: Rgb(220, 38, 38),
+            agent_tint: Rgb(235, 245, 243),
+            agent_accent: Rgb(20, 128, 114),
+            private_tint: Rgb(240, 237, 249),
         }
     }
 
     pub const fn dark() -> Self {
         Self {
             is_dark: true,
-            bg_canvas: Rgb(17, 20, 24),
-            bg_surface: Rgb(24, 28, 34),
-            bg_surface_subtle: Rgb(31, 36, 45),
-            bg_surface_hover: Rgb(39, 45, 56),
-            bg_surface_pressed: Rgb(49, 56, 70),
-            border_subtle: Rgb(40, 46, 56),
-            border_strong: Rgb(59, 67, 82),
-            text_primary: Rgb(230, 237, 243),
-            text_secondary: Rgb(150, 161, 174),
-            text_muted: Rgb(118, 131, 144),
-            accent_primary: Rgb(77, 163, 255),
-            accent_subtle: Rgb(23, 42, 66),
-            text_on_accent: Rgb(255, 255, 255),
-            semantic_success: Rgb(63, 185, 80),
-            semantic_warning: Rgb(210, 153, 34),
-            semantic_danger: Rgb(248, 81, 73),
-            agent_tint: Rgb(19, 45, 42),
-            agent_accent: Rgb(45, 212, 191),
-            private_tint: Rgb(38, 30, 53),
+            bg_canvas: Rgb(24, 26, 32),
+            bg_surface: Rgb(32, 35, 43),
+            bg_surface_subtle: Rgb(39, 43, 53),
+            bg_surface_hover: Rgb(46, 51, 63),
+            bg_surface_pressed: Rgb(55, 61, 75),
+            border_subtle: Rgb(44, 48, 59),
+            border_strong: Rgb(62, 68, 82),
+            text_primary: Rgb(229, 231, 239),
+            text_secondary: Rgb(154, 161, 178),
+            text_muted: Rgb(115, 122, 140),
+            accent_primary: Rgb(124, 163, 255),
+            accent_subtle: Rgb(30, 41, 66),
+            text_on_accent: Rgb(15, 20, 32),
+            semantic_success: Rgb(74, 222, 128),
+            semantic_warning: Rgb(250, 204, 21),
+            semantic_danger: Rgb(248, 113, 113),
+            agent_tint: Rgb(26, 44, 46),
+            agent_accent: Rgb(94, 194, 182),
+            private_tint: Rgb(36, 32, 48),
         }
     }
 
@@ -163,7 +167,7 @@ impl DesignTokens {
         }
     }
 
-    /// Generates CSS custom properties and shared base styles for `oxyn://` internal pages.
+    /// Generates CSS custom properties and shared base styles for `vela://` internal pages.
     pub fn to_css_document_base(&self) -> String {
         let motion_fast = if prefers_reduced_motion() {
             0

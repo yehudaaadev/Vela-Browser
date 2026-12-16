@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
 Scripted Stage 6 UI smoke test: verifies window launch, native UIA TabItem/Button
-roles, Light and Dark rendering, and all redesigned oxyn:// internal pages.
+roles, Light and Dark rendering, and all redesigned vela:// internal pages.
 #>
 param(
-    [string]$Binary = "target\release\bundle\oxyn-app.exe"
+    [string]$Binary = "target\release\bundle\vela.exe"
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,17 +15,17 @@ if (-not (Test-Path $exe)) {
 }
 
 $pages = @(
-    "oxyn://newtab",
-    "oxyn://settings",
-    "oxyn://bookmarks",
-    "oxyn://history",
-    "oxyn://downloads",
-    "oxyn://agent",
-    "oxyn://about",
-    "oxyn://licenses",
-    "oxyn://shortcuts",
-    "oxyn://welcome",
-    "oxyn://error?kind=cert&url=https://expired.badssl.com/&detail=ERR_CERT_DATE_INVALID"
+    "vela://newtab",
+    "vela://settings",
+    "vela://bookmarks",
+    "vela://history",
+    "vela://downloads",
+    "vela://agent",
+    "vela://about",
+    "vela://licenses",
+    "vela://shortcuts",
+    "vela://welcome",
+    "vela://error?kind=cert&url=https://expired.badssl.com/&detail=ERR_CERT_DATE_INVALID"
 )
 
 Write-Host "1. Running UIA check..."
@@ -47,11 +47,11 @@ foreach ($theme in @("light", "dark")) {
     try {
         Start-Sleep -Seconds 4
         if ($proc.HasExited) {
-            throw "Oxyn exited unexpectedly during $theme smoke run (code $($proc.ExitCode))"
+            throw "Vela exited unexpectedly during $theme smoke run (code $($proc.ExitCode))"
         }
         $proc.Refresh()
         if ($proc.MainWindowHandle -eq [IntPtr]::Zero) {
-            throw "Oxyn main window did not appear during $theme smoke run"
+            throw "Vela main window did not appear during $theme smoke run"
         }
         Write-Host "  [PASS] $theme theme launched with $($pages.Count) internal pages (PID $($proc.Id))"
     } finally {

@@ -6,10 +6,10 @@ use oxyn_tabs::DEFAULT_SLEEP_TIMEOUT_SECS;
 
 use crate::theme::ThemeMode;
 
-pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q={query}";
-pub const NEWTAB_URL: &str = "oxyn://newtab";
+pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://search.brave.com/search?q={query}";
+pub const NEWTAB_URL: &str = "vela://newtab";
 
-/// Offline start page served via trusted oxyn:// scheme so startup performs zero network calls.
+/// Offline start page served via trusted vela:// scheme so startup performs zero network calls.
 pub const START_PAGE_URL: &str = NEWTAB_URL;
 
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ pub struct AppConfig {
     pub search_engine_template: String,
     pub start_urls: Vec<String>,
     pub sleep_timeout_secs: u64,
-    /// System RAM load % at which Oxyn proactively sleeps the oldest idle background tab.
+    /// System RAM load % at which Vela proactively sleeps the oldest idle background tab.
     /// `0` disables memory-pressure sleeping.
     pub memory_pressure_sleep_pct: u32,
     pub adblock_enabled: bool,
@@ -41,6 +41,11 @@ pub struct AppConfig {
     pub clear_on_exit: bool,
     pub first_run_completed: bool,
     pub locale: String,
+    pub auto_update_notify: bool,
+    pub dismissed_update_version: String,
+    pub doh_provider: String,
+    pub proxy_mode: String,
+    pub proxy_server: String,
     pub private_window: bool,
     /// Troubleshooting mode: ignore persisted settings, use bundled filter lists only,
     /// and never start the agent server.
@@ -51,7 +56,7 @@ pub struct AppConfig {
 pub struct PersistedConfig {
     pub search_engine: String,
     pub sleep_timeout_secs: u64,
-    /// System RAM load % at which Oxyn proactively sleeps the oldest idle background tab.
+    /// System RAM load % at which Vela proactively sleeps the oldest idle background tab.
     /// `0` disables memory-pressure sleeping.
     pub memory_pressure_sleep_pct: u32,
     pub adblock_enabled: bool,
@@ -72,6 +77,11 @@ pub struct PersistedConfig {
     pub clear_on_exit: bool,
     pub first_run_completed: bool,
     pub locale: String,
+    pub auto_update_notify: bool,
+    pub dismissed_update_version: String,
+    pub doh_provider: String,
+    pub proxy_mode: String,
+    pub proxy_server: String,
 }
 
 impl Default for PersistedConfig {
@@ -82,7 +92,7 @@ impl Default for PersistedConfig {
             memory_pressure_sleep_pct: 80,
             adblock_enabled: true,
             allowlist: Vec::new(),
-            agent_enabled: false,
+            agent_enabled: true,
             agent_port: DEFAULT_AGENT_PORT,
             agent_allow_screenshot: false,
             agent_allowed_domains: Vec::new(),
@@ -98,6 +108,11 @@ impl Default for PersistedConfig {
             clear_on_exit: false,
             first_run_completed: false,
             locale: "en".to_string(),
+            auto_update_notify: true,
+            dismissed_update_version: String::new(),
+            doh_provider: "cloudflare".to_string(),
+            proxy_mode: "system".to_string(),
+            proxy_server: String::new(),
         }
     }
 }
@@ -106,15 +121,21 @@ impl AppConfig {
     pub fn from_env_and_args() -> Self {
         let raw_args: Vec<String> = env::args().skip(1).collect();
         let safe_mode = raw_args.iter().any(|a| a == "--safe-mode");
-        // Safe mode ignores the persisted file entirely so a corrupt or hostile config
-        // cannot influence a troubleshooting session.
         let persisted = if safe_mode {
             PersistedConfig::default()
         } else {
             load_persisted_config(&config_file_path())
         };
-        let mut search_engine_template = env::var("OXYN_SEARCH_URL")
-            .ok()
+        Self::parse_cli_args(&raw_args, persisted, env::var("OXYN_SEARCH_URL").ok())
+    }
+
+    pub fn parse_cli_args(
+        raw_args: &[String],
+        persisted: PersistedConfig,
+        env_search_url: Option<String>,
+    ) -> Self {
+        let safe_mode = raw_args.iter().any(|a| a == "--safe-mode");
+        let mut search_engine_template = env_search_url
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(persisted.search_engine);
         let mut sleep_timeout_secs = persisted.sleep_timeout_secs;
@@ -140,69 +161,79 @@ impl AppConfig {
         let mut update_filters = false;
         let mut show_audit_log = false;
         let mut no_sandbox = false;
+        let mut positional_only = false;
 
-        let mut args = raw_args.into_iter();
+        let mut args = raw_args.iter().cloned();
         while let Some(arg) = args.next() {
-            if let Some(val) = arg.strip_prefix("--search-engine=") {
+            if !positional_only && arg == "--" {
+                positional_only = true;
+                continue;
+            }
+            if !positional_only && let Some(val) = arg.strip_prefix("--search-engine=") {
                 if !val.trim().is_empty() {
                     search_engine_template = val.trim().to_string();
                 }
-            } else if arg == "--search-engine" {
+            } else if !positional_only && arg == "--search-engine" {
                 if let Some(val) = args.next()
                     && !val.trim().is_empty()
                 {
                     search_engine_template = val.trim().to_string();
                 }
-            } else if let Some(val) = arg.strip_prefix("--url=") {
+            } else if !positional_only && let Some(val) = arg.strip_prefix("--url=") {
                 if !val.trim().is_empty() {
-                    start_urls.push(resolve_address_input(val, &search_engine_template));
+                    start_urls.push(resolve_cli_target(val, &search_engine_template));
                 }
-            } else if arg == "--url"
+            } else if !positional_only && arg == "--url"
                 && let Some(val) = args.next()
                 && !val.trim().is_empty()
             {
-                start_urls.push(resolve_address_input(&val, &search_engine_template));
-            } else if arg == "--no-adblock" {
+                start_urls.push(resolve_cli_target(&val, &search_engine_template));
+            } else if !positional_only && arg == "--no-adblock" {
                 adblock_enabled = false;
-            } else if let Some(val) = arg.strip_prefix("--sleep-timeout=") {
+            } else if !positional_only && let Some(val) = arg.strip_prefix("--sleep-timeout=") {
                 if let Ok(secs) = val.trim().parse::<u64>() {
                     sleep_timeout_secs = secs;
                 }
-            } else if arg == "--sleep-timeout"
+            } else if !positional_only && arg == "--sleep-timeout"
                 && let Some(val) = args.next()
                 && let Ok(secs) = val.trim().parse::<u64>()
             {
                 sleep_timeout_secs = secs;
-            } else if arg == "--update-filters" {
+            } else if !positional_only && arg == "--update-filters" {
                 update_filters = true;
-            } else if arg == "--enable-agent" {
+            } else if !positional_only && arg == "--enable-agent" {
                 agent_enabled = true;
-            } else if let Some(val) = arg.strip_prefix("--agent-port=") {
+            } else if !positional_only && let Some(val) = arg.strip_prefix("--agent-port=") {
                 if let Ok(p) = val.trim().parse::<u16>() {
                     agent_port = p;
                 }
-            } else if arg == "--agent-port"
+            } else if !positional_only && arg == "--agent-port"
                 && let Some(val) = args.next()
                 && let Ok(p) = val.trim().parse::<u16>()
             {
                 agent_port = p;
-            } else if arg == "--agent-allow-screenshot" {
+            } else if !positional_only && arg == "--agent-allow-screenshot" {
                 agent_allow_screenshot = true;
-            } else if let Some(val) = arg.strip_prefix("--agent-allow-once-ttl=") {
+            } else if !positional_only && let Some(val) = arg.strip_prefix("--agent-allow-once-ttl=") {
                 if let Ok(secs) = val.trim().parse::<u64>() {
                     agent_allow_once_ttl_secs = secs;
                 }
-            } else if arg == "--agent-allow-once-ttl"
+            } else if !positional_only && arg == "--agent-allow-once-ttl"
                 && let Some(val) = args.next()
                 && let Ok(secs) = val.trim().parse::<u64>()
             {
                 agent_allow_once_ttl_secs = secs;
-            } else if arg == "--show-audit-log" {
+            } else if !positional_only && arg == "--show-audit-log" {
                 show_audit_log = true;
-            } else if arg == "--no-sandbox" {
+            } else if !positional_only && arg == "--no-sandbox" {
                 no_sandbox = true;
-            } else if arg == "--private-window" {
+            } else if !positional_only && arg == "--private-window" {
                 private_window = true;
+            } else if positional_only || !arg.starts_with('-') {
+                let trimmed = arg.trim();
+                if !trimmed.is_empty() {
+                    start_urls.push(resolve_cli_target(trimmed, &search_engine_template));
+                }
             }
         }
 
@@ -239,6 +270,11 @@ impl AppConfig {
             clear_on_exit,
             first_run_completed: persisted.first_run_completed,
             locale: persisted.locale,
+            auto_update_notify: persisted.auto_update_notify,
+            dismissed_update_version: persisted.dismissed_update_version,
+            doh_provider: normalize_doh_provider(&persisted.doh_provider),
+            proxy_mode: normalize_proxy_mode(&persisted.proxy_mode),
+            proxy_server: sanitize_proxy_server(&persisted.proxy_server),
             private_window,
             safe_mode,
         }
@@ -267,6 +303,11 @@ impl AppConfig {
             clear_on_exit: self.clear_on_exit,
             first_run_completed: self.first_run_completed,
             locale: self.locale.clone(),
+            auto_update_notify: self.auto_update_notify,
+            dismissed_update_version: self.dismissed_update_version.clone(),
+            doh_provider: self.doh_provider.clone(),
+            proxy_mode: self.proxy_mode.clone(),
+            proxy_server: self.proxy_server.clone(),
         }
     }
 }
@@ -275,27 +316,31 @@ pub fn oxyn_data_root() -> PathBuf {
     if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
         let trimmed = local_app_data.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("Oxyn");
+            return PathBuf::from(trimmed).join("Vela");
         }
     }
-    env::temp_dir().join("Oxyn")
+    env::temp_dir().join("Vela")
 }
 
 pub fn user_data_dir() -> PathBuf {
-    if let Ok(val) = env::var("OXYN_USER_DATA_DIR") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    for key in ["VELA_USER_DATA_DIR", "OXYN_USER_DATA_DIR"] {
+        if let Ok(val) = env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
         }
     }
     oxyn_data_root().join("User Data")
 }
 
 pub fn config_file_path() -> PathBuf {
-    if let Ok(val) = env::var("OXYN_CONFIG_PATH") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    for key in ["VELA_CONFIG_PATH", "OXYN_CONFIG_PATH"] {
+        if let Ok(val) = env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
         }
     }
     oxyn_data_root().join("config.toml")
@@ -322,20 +367,31 @@ pub fn session_path() -> PathBuf {
 }
 
 pub fn audit_log_path() -> PathBuf {
-    if let Ok(val) = env::var("OXYN_AUDIT_LOG_PATH") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    for key in ["VELA_AUDIT_LOG_PATH", "OXYN_AUDIT_LOG_PATH"] {
+        if let Ok(val) = env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
         }
     }
     oxyn_data_root().join("agent-audit.log")
 }
 
 pub fn agent_token_file_path() -> PathBuf {
-    if let Ok(val) = env::var("OXYN_AGENT_TOKEN_PATH") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    for key in ["VELA_AGENT_TOKEN_PATH", "OXYN_AGENT_TOKEN_PATH"] {
+        if let Ok(val) = env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    for key in ["VELA_USER_DATA_DIR", "OXYN_USER_DATA_DIR"] {
+        if let Ok(val) = env::var(key)
+            && !val.trim().is_empty()
+        {
+            return PathBuf::from(val.trim()).join("agent-session.token");
         }
     }
     oxyn_data_root().join("agent-session.token")
@@ -486,6 +542,31 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.locale = crate::i18n::Locale::parse(&s).as_str().to_string();
                 }
             }
+            "auto_update_notify" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.auto_update_notify = b;
+                }
+            }
+            "dismissed_update_version" => {
+                if let Some(s) = parse_toml_string(val) {
+                    cfg.dismissed_update_version = s;
+                }
+            }
+            "doh_provider" => {
+                if let Some(s) = parse_toml_string(val) {
+                    cfg.doh_provider = normalize_doh_provider(&s);
+                }
+            }
+            "proxy_mode" => {
+                if let Some(s) = parse_toml_string(val) {
+                    cfg.proxy_mode = normalize_proxy_mode(&s);
+                }
+            }
+            "proxy_server" => {
+                if let Some(s) = parse_toml_string(val) {
+                    cfg.proxy_server = sanitize_proxy_server(&s);
+                }
+            }
             _ => {}
         }
     }
@@ -494,7 +575,7 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
 
 pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
     format!(
-        "# Oxyn browser configuration\n\
+        "# Vela browser configuration\n\
          search_engine = \"{}\"\n\
          sleep_timeout_secs = {}\n\
          memory_pressure_sleep_pct = {}\n\
@@ -515,7 +596,12 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          https_first = {}\n\
          clear_on_exit = {}\n\
          first_run_completed = {}\n\
-         locale = \"{}\"\n",
+         locale = \"{}\"\n\
+         auto_update_notify = {}\n\
+         dismissed_update_version = \"{}\"\n\
+         doh_provider = \"{}\"\n\
+         proxy_mode = \"{}\"\n\
+         proxy_server = \"{}\"\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.memory_pressure_sleep_pct,
@@ -537,7 +623,50 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         cfg.clear_on_exit,
         cfg.first_run_completed,
         escape_toml_str(&cfg.locale),
+        cfg.auto_update_notify,
+        escape_toml_str(&cfg.dismissed_update_version),
+        escape_toml_str(&cfg.doh_provider),
+        escape_toml_str(&cfg.proxy_mode),
+        escape_toml_str(&cfg.proxy_server),
     )
+}
+
+pub fn normalize_doh_provider(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "disabled" => "off".to_string(),
+        "quad9" => "quad9".to_string(),
+        "google" => "google".to_string(),
+        _ => "cloudflare".to_string(),
+    }
+}
+
+pub fn normalize_proxy_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "direct" => "direct".to_string(),
+        "custom" | "fixed_servers" => "custom".to_string(),
+        "pac" | "pac_script" => "pac".to_string(),
+        _ => "system".to_string(),
+    }
+}
+
+pub fn sanitize_proxy_server(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || trimmed.bytes().any(|b| b <= 0x20 || b == b'"' || b == b'\\')
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+pub fn doh_template_for_provider(provider: &str) -> Option<&'static str> {
+    match provider {
+        "cloudflare" => Some("https://cloudflare-dns.com/dns-query"),
+        "quad9" => Some("https://dns.quad9.net/dns-query"),
+        "google" => Some("https://dns.google/dns-query"),
+        _ => None,
+    }
 }
 
 fn format_toml_array(items: &[String]) -> String {
@@ -658,6 +787,45 @@ pub fn display_url_for_address_bar(url: &str) -> &str {
     if is_start_page_url(url) { "" } else { url }
 }
 
+pub fn compact_url_for_unfocused_bar(url: &str) -> String {
+    let trimmed = url.trim();
+    if is_start_page_url(trimmed) || trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("vela://") {
+        return trimmed.trim_end_matches('/').to_string();
+    }
+    if (lower.starts_with("http://") || lower.starts_with("https://"))
+        && let Ok(parsed) = url::Url::parse(trimmed)
+        && let Some(host) = parsed.host_str()
+    {
+        return host.strip_prefix("www.").unwrap_or(host).to_string();
+    }
+    trimmed.to_string()
+}
+
+pub fn resolve_cli_target(input: &str, search_template: &str) -> String {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_like_win_path = trimmed.len() >= 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/');
+    if ((looks_like_win_path
+        && (lower.ends_with(".htm")
+            || lower.ends_with(".html")
+            || lower.ends_with(".pdf")
+            || lower.ends_with(".svg")
+            || lower.ends_with(".txt")))
+        || (looks_like_win_path && std::path::Path::new(trimmed).is_file()))
+        && let Ok(file_url) = url::Url::from_file_path(trimmed)
+    {
+        return file_url.to_string();
+    }
+    resolve_address_input(trimmed, search_template)
+}
+
 pub fn resolve_address_input(input: &str, search_template: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(NEWTAB_URL) {
@@ -667,7 +835,7 @@ pub fn resolve_address_input(input: &str, search_template: &str) -> String {
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
-        || lower.starts_with("oxyn://")
+        || lower.starts_with("vela://")
         || lower.starts_with("about:")
         || lower.starts_with("file://")
         || lower.starts_with("data:")
@@ -691,11 +859,21 @@ pub fn resolve_address_input(input: &str, search_template: &str) -> String {
         }
     }
 
-    let encoded = percent_encode_query(trimmed);
-    if search_template.contains("{query}") {
-        search_template.replace("{query}", &encoded)
+    let (effective_template, query_text) = if let Some(rest) = trimmed.strip_prefix("!d ") {
+        ("https://duckduckgo.com/?q={query}", rest.trim())
+    } else if let Some(rest) = trimmed.strip_prefix("!g ") {
+        ("https://www.google.com/search?q={query}", rest.trim())
+    } else if let Some(rest) = trimmed.strip_prefix("!b ") {
+        ("https://search.brave.com/search?q={query}", rest.trim())
     } else {
-        format!("{search_template}{encoded}")
+        (search_template, trimmed)
+    };
+
+    let encoded = percent_encode_query(query_text);
+    if effective_template.contains("{query}") {
+        effective_template.replace("{query}", &encoded)
+    } else {
+        format!("{effective_template}{encoded}")
     }
 }
 
@@ -741,6 +919,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_positional_and_flag_cli_urls() {
+        let args = vec![
+            "--no-sandbox".to_string(),
+            "--url=https://a.example".to_string(),
+            "https://b.example/path".to_string(),
+            r"C:\docs\manual.html".to_string(),
+        ];
+        let cfg = AppConfig::parse_cli_args(&args, PersistedConfig::default(), None);
+        assert!(cfg.no_sandbox);
+        assert_eq!(
+            cfg.start_urls,
+            vec![
+                "https://a.example".to_string(),
+                "https://b.example/path".to_string(),
+                "file:///C:/docs/manual.html".to_string(),
+            ]
+        );
+    }
+
+    #[test]
     fn upgrades_bare_domains_and_localhost() {
         assert_eq!(
             resolve_address_input("example.org/docs", DEFAULT_SEARCH_TEMPLATE),
@@ -760,7 +958,15 @@ mod tests {
     fn formats_search_queries_with_custom_engine() {
         assert_eq!(
             resolve_address_input("rust cef browser", DEFAULT_SEARCH_TEMPLATE),
-            "https://duckduckgo.com/?q=rust+cef+browser"
+            "https://search.brave.com/search?q=rust+cef+browser"
+        );
+        assert_eq!(
+            resolve_address_input("!d rust cef", DEFAULT_SEARCH_TEMPLATE),
+            "https://duckduckgo.com/?q=rust+cef"
+        );
+        assert_eq!(
+            resolve_address_input("!g rust cef", DEFAULT_SEARCH_TEMPLATE),
+            "https://www.google.com/search?q=rust+cef"
         );
         assert_eq!(
             resolve_address_input("c++ & rust", "https://kagi.com/search?q={query}"),
@@ -779,7 +985,7 @@ mod tests {
     #[test]
     fn hides_start_page_data_url_in_address_bar() {
         assert_eq!(display_url_for_address_bar(START_PAGE_URL), "");
-        assert_eq!(display_url_for_address_bar("oxyn://newtab"), "");
+        assert_eq!(display_url_for_address_bar("vela://newtab"), "");
         assert_eq!(
             display_url_for_address_bar("https://en.wikipedia.org"),
             "https://en.wikipedia.org"
@@ -789,7 +995,7 @@ mod tests {
     #[test]
     fn resolves_newtab_alias() {
         assert_eq!(
-            resolve_address_input("oxyn://newtab", DEFAULT_SEARCH_TEMPLATE),
+            resolve_address_input("vela://newtab", DEFAULT_SEARCH_TEMPLATE),
             START_PAGE_URL
         );
     }
@@ -818,6 +1024,11 @@ mod tests {
             clear_on_exit: true,
             first_run_completed: true,
             locale: "id".to_string(),
+            auto_update_notify: false,
+            dismissed_update_version: "v0.4.1".to_string(),
+            doh_provider: "quad9".to_string(),
+            proxy_mode: "custom".to_string(),
+            proxy_server: "socks5://127.0.0.1:1080".to_string(),
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

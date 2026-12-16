@@ -59,6 +59,12 @@ Oxyn builds on the following third-party open-source components (audited via `ca
 - Licenses: MIT / Apache-2.0
 - Usage: Localhost-only HTTP transport, async runtime, JSON-RPC schema/serialization, and cryptographic session token generation (`oxyn-agent`).
 
+## @lucide/svelte
+
+- Repository: <https://github.com/lucide-icons/lucide>
+- License: ISC
+- Usage: Locally bundled vector icon set for the Svelte 5 internal UI (`ui/`).
+
 ## Lucide Icons
 
 - Repository: <https://github.com/lucide-icons/lucide>

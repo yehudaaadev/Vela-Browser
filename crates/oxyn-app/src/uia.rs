@@ -28,8 +28,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, CallWindowProcW, GWLP_USERDATA, GWLP_WNDPROC, GetDlgCtrlID, GetParent,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, PostMessageW, SetWindowLongPtrW,
-    WM_APP, WM_COMMAND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WNDPROC,
+    WM_APP, WM_COMMAND, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WNDPROC,
 };
 
 pub const WM_OXYN_TAB_MIDDLE_CLICK: u32 = WM_APP + 10;
@@ -169,7 +169,9 @@ unsafe extern "system" fn uia_button_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_MBUTTONUP {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    } else if msg == WM_MBUTTONUP {
         let raw_role = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         if matches!(UiaRole::decode(raw_role), Some(UiaRole::TabItem { .. })) {
             unsafe {

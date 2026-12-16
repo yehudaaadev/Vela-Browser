@@ -8,7 +8,7 @@ Measures total private memory (PrivateMemorySize64) and working set across all c
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\measure-memory.ps1
 #>
 param(
-    [string]$Binary = "target\release\bundle\oxyn-app.exe",
+    [string]$Binary = "target\release\bundle\vela.exe",
     [switch]$SkipReleaseBuild,
     [int]$LoadWaitSecs = 20,
     [int]$SleepTimeoutSecs = 30,
@@ -33,7 +33,7 @@ $urls = @(
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $exePath = Join-Path $repoRoot $Binary
 
-if (-not $SkipReleaseBuild -and $Binary -eq "target\release\bundle\oxyn-app.exe") {
+if (-not $SkipReleaseBuild -and $Binary -eq "target\release\bundle\vela.exe") {
     Write-Host "Ensuring release sandboxed bundle is up to date..."
     & (Join-Path $PSScriptRoot "bundle-release.ps1")
     if ($LASTEXITCODE -ne 0) {

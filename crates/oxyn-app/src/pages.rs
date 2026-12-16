@@ -1,4 +1,4 @@
-//! Stage 6 redesigned `oxyn://` internal pages built on `tokens.rs` and `icons.rs`.
+//! Stage 6 redesigned `vela://` internal pages built on `tokens.rs` and `icons.rs`.
 //!
 //! Strict CSP (`default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'`),
 //! zero remote assets, zero tracking, full Light/Dark/High-Contrast parity.
@@ -48,9 +48,9 @@ pub fn render_newtab(snap: &SharedUiSnapshot) -> String {
         format!("<span class=\"pill warn\">{} {}</span>", Icon::AlertTriangle.svg(13), esc(tr.sandbox_off))
     };
     let agent_badge = if snap.agent_on {
-        format!("<a class=\"pill agent\" href=\"oxyn://agent\">{} {}</a>", Icon::Bot.svg(13), esc(tr.agent_on))
+        format!("<a class=\"pill agent\" href=\"vela://agent\">{} {}</a>", Icon::Bot.svg(13), esc(tr.agent_on))
     } else {
-        format!("<a class=\"pill\" href=\"oxyn://agent\">{} {}</a>", Icon::Bot.svg(13), esc(tr.agent_off))
+        format!("<a class=\"pill\" href=\"vela://agent\">{} {}</a>", Icon::Bot.svg(13), esc(tr.agent_off))
     };
     let blocked_badge = format!(
         "<span class=\"pill\">{} {} blocked this session</span>",
@@ -64,13 +64,13 @@ pub fn render_newtab(snap: &SharedUiSnapshot) -> String {
     };
 
     let shortcuts = [
-        ("oxyn://bookmarks", tr.nav_bookmarks, Icon::Bookmark),
-        ("oxyn://history", tr.nav_history, Icon::History),
-        ("oxyn://downloads", tr.nav_downloads, Icon::Download),
-        ("oxyn://settings", tr.nav_settings, Icon::Settings),
-        ("oxyn://agent", "AI Agent", Icon::Bot),
-        ("oxyn://shortcuts", tr.shortcuts_label, Icon::Search),
-        ("oxyn://about", tr.nav_about, Icon::Info),
+        ("vela://bookmarks", tr.nav_bookmarks, Icon::Bookmark),
+        ("vela://history", tr.nav_history, Icon::History),
+        ("vela://downloads", tr.nav_downloads, Icon::Download),
+        ("vela://settings", tr.nav_settings, Icon::Settings),
+        ("vela://agent", "AI Agent", Icon::Bot),
+        ("vela://shortcuts", tr.shortcuts_label, Icon::Search),
+        ("vela://about", tr.nav_about, Icon::Info),
     ];
     let mut grid = String::new();
     for (href, label, icon) in shortcuts {
@@ -175,6 +175,19 @@ pub fn render_settings(snap: &SharedUiSnapshot) -> String {
         format!("<p>{}</p>", items.join(" "))
     };
 
+    let default_status = if snap.default_browser_active {
+        "Default browser"
+    } else if snap.default_browser_registered {
+        "Registered in Windows Default Apps"
+    } else {
+        "Not registered"
+    };
+    let unregister_btn = if snap.default_browser_registered {
+        " <button id=\"st-unreg-default\" type=\"button\">Remove Registration</button>"
+    } else {
+        ""
+    };
+
     let sel = |cur: &str, v: &str| if cur == v { " selected" } else { "" };
     let chk = |b: bool| if b { " checked" } else { "" };
 
@@ -223,6 +236,8 @@ pub fn render_settings(snap: &SharedUiSnapshot) -> String {
          <option value=\"en\"{l_en}>English (en)</option>\
          <option value=\"id\"{l_id}>Bahasa Indonesia (id)</option>\
          </select></div>\
+         <div class=\"row st-item\"><div><strong>Default browser</strong><div class=\"st-desc\">Opt-in HKCU registration only. Windows Settings lets you choose Vela without hijacking defaults. Status: <span class=\"pill\">{default_status}</span></div></div>\
+         <div><button id=\"st-set-default\" type=\"button\">Open Windows Default Apps</button>{unregister_btn}</div></div>\
          <div class=\"row st-item\"><div><strong>Local data location</strong><div class=\"st-desc\">All settings, bookmarks, history, and crash reports stay on this device.</div></div>\
          <code>{data_dir}</code></div>\
          </section>\
@@ -235,7 +250,7 @@ pub fn render_settings(snap: &SharedUiSnapshot) -> String {
          <input type=\"checkbox\" class=\"st-chk\" data-key=\"block_third_party_cookies\"{c_3p}></div>\
          <div class=\"row st-item\"><div><strong>Save browsing history</strong><div class=\"st-desc\">Store visited pages locally for address bar suggestions and History. Default: On.</div></div>\
          <input type=\"checkbox\" class=\"st-chk\" data-key=\"history_enabled\"{c_hist}></div>\
-         <div class=\"row st-item\"><div><strong>Clear browsing data on exit</strong><div class=\"st-desc\">Remove cookies, cache, and history automatically when Oxyn closes. Default: Off.</div></div>\
+         <div class=\"row st-item\"><div><strong>Clear browsing data on exit</strong><div class=\"st-desc\">Remove cookies, cache, and history automatically when Vela closes. Default: Off.</div></div>\
          <input type=\"checkbox\" class=\"st-chk\" data-key=\"clear_on_exit\"{c_clear}></div>\
          <div class=\"row st-item\"><div><strong>Clear browsing data now</strong><div class=\"st-desc\">Immediately removes local cookies, cache, and history.</div></div>\
          <button id=\"st-clear-now\">{clear_btn}</button></div>\
@@ -261,13 +276,13 @@ pub fn render_settings(snap: &SharedUiSnapshot) -> String {
          <section class=\"st-sec\" id=\"agent\">\
          <div class=\"st-sec-head\"><h2>AI agent</h2><button class=\"st-reset\" data-sec=\"agent\">Reset to defaults</button></div>\
          <div class=\"row st-item\"><div><strong>Local MCP server</strong><div class=\"st-desc\">Off by default. Binds strictly to 127.0.0.1:{agent_port} with native confirmations and Kill Switch.</div></div>\
-         <a href=\"oxyn://agent\"><button type=\"button\">Open Agent Panel</button></a></div>\
+         <a href=\"vela://agent\"><button type=\"button\">Open Agent Panel</button></a></div>\
          </section>\
          \
          <section class=\"st-sec\" id=\"downloads\">\
          <div class=\"st-sec-head\"><h2>Downloads</h2></div>\
          <div class=\"row st-item\"><div><strong>Downloads manager</strong><div class=\"st-desc\">Filenames are sanitized against path traversal; agent downloads require confirmation.</div></div>\
-         <a href=\"oxyn://downloads\"><button type=\"button\">Open Downloads</button></a></div>\
+         <a href=\"vela://downloads\"><button type=\"button\">Open Downloads</button></a></div>\
          </section>\
          \
          <section class=\"st-sec\" id=\"appearance\">\
@@ -282,20 +297,24 @@ pub fn render_settings(snap: &SharedUiSnapshot) -> String {
          \
          <section class=\"st-sec\" id=\"about\">\
          <div class=\"st-sec-head\"><h2>About</h2></div>\
-         <div class=\"row st-item\"><div><strong>Oxyn {ver}</strong><div class=\"st-desc\">Windows CEF sandbox: {sbx}. License: MPL-2.0.</div></div>\
-         <div><a href=\"oxyn://about\"><button type=\"button\">About</button></a> \
-         <a href=\"oxyn://licenses\"><button type=\"button\">Licenses</button></a></div></div>\
+         <div class=\"row st-item\"><div><strong>Vela {ver}</strong><div class=\"st-desc\">Windows CEF sandbox: {sbx}. License: MPL-2.0.</div></div>\
+         <div><a href=\"vela://about\"><button type=\"button\">About</button></a> \
+         <a href=\"vela://licenses\"><button type=\"button\">Licenses</button></a></div></div>\
          </section>\
          </main></div>\
          <script>(function(){{\
-            function save(k,v){{return fetch('oxyn://api/settings/set?key='+encodeURIComponent(k)+'&value='+encodeURIComponent(v),{{method:'POST'}}).then(function(){{if(k==='theme'||k==='locale')setTimeout(function(){{location.reload();}},120);}});}}\
+            function save(k,v){{return fetch('vela://api/settings/set?key='+encodeURIComponent(k)+'&value='+encodeURIComponent(v),{{method:'POST'}}).then(function(){{if(k==='theme'||k==='locale')setTimeout(function(){{location.reload();}},120);}});}}\
             document.querySelectorAll('.st-select').forEach(function(el){{el.addEventListener('change',function(){{save(el.dataset.key,el.value);}});}});\
             document.querySelectorAll('.st-chk').forEach(function(el){{el.addEventListener('change',function(){{save(el.dataset.key,el.checked?'true':'false');}});}});\
             document.querySelectorAll('.st-num').forEach(function(el){{el.addEventListener('change',function(){{save(el.dataset.key,el.value);}});}});\
-            document.querySelectorAll('.st-reset').forEach(function(btn){{btn.addEventListener('click',function(){{fetch('oxyn://api/settings/reset?section='+encodeURIComponent(btn.dataset.sec),{{method:'POST'}}).then(function(){{setTimeout(function(){{location.reload();}},120);}});}});}});\
+            document.querySelectorAll('.st-reset').forEach(function(btn){{btn.addEventListener('click',function(){{fetch('vela://api/settings/reset?section='+encodeURIComponent(btn.dataset.sec),{{method:'POST'}}).then(function(){{setTimeout(function(){{location.reload();}},120);}});}});}});\
             var clr=document.getElementById('st-clear-now');\
-            if(clr)clr.addEventListener('click',function(){{fetch('oxyn://api/privacy/clear',{{method:'POST'}}).then(function(){{alert('{clear_done}');}});}});\
-            document.querySelectorAll('.oxyn-perm-remove').forEach(function(btn){{btn.addEventListener('click',function(){{fetch('oxyn://api/permissions/remove?origin='+encodeURIComponent(btn.dataset.origin)+'&kind='+encodeURIComponent(btn.dataset.kind),{{method:'POST'}}).then(function(){{location.reload();}});}});}});\
+            if(clr)clr.addEventListener('click',function(){{fetch('vela://api/privacy/clear',{{method:'POST'}}).then(function(){{alert('{clear_done}');}});}});\
+            var defBtn=document.getElementById('st-set-default');\
+            if(defBtn)defBtn.addEventListener('click',function(){{fetch('vela://api/default-browser/register',{{method:'POST'}}).then(function(){{setTimeout(function(){{location.reload();}},350);}});}});\
+            var unregBtn=document.getElementById('st-unreg-default');\
+            if(unregBtn)unregBtn.addEventListener('click',function(){{fetch('vela://api/default-browser/unregister',{{method:'POST'}}).then(function(){{setTimeout(function(){{location.reload();}},250);}});}});\
+            document.querySelectorAll('.oxyn-perm-remove').forEach(function(btn){{btn.addEventListener('click',function(){{fetch('vela://api/permissions/remove?origin='+encodeURIComponent(btn.dataset.origin)+'&kind='+encodeURIComponent(btn.dataset.kind),{{method:'POST'}}).then(function(){{location.reload();}});}});}});\
             var q=document.getElementById('st-search');\
             if(q)q.addEventListener('input',function(){{var term=q.value.trim().toLowerCase();document.querySelectorAll('.st-item').forEach(function(r){{r.style.display=!term||r.textContent.toLowerCase().indexOf(term)>=0?'':'none';}});}});\
          }})();</script>",
@@ -316,6 +335,8 @@ pub fn render_settings(snap: &SharedUiSnapshot) -> String {
         s_gg = sel(&snap.search_engine, "https://www.google.com/search?q={query}"),
         l_en = sel(&snap.locale, "en"),
         l_id = sel(&snap.locale, "id"),
+        default_status = esc(default_status),
+        unregister_btn = unregister_btn,
         data_dir = esc(&snap.data_dir),
         c_https = chk(snap.https_first),
         c_3p = chk(snap.block_third_party_cookies),
@@ -395,7 +416,7 @@ pub fn render_agent(snap: &SharedUiSnapshot) -> String {
          <script>(function(){{\
             document.querySelectorAll('.ag-op').forEach(function(b){{\
                 b.addEventListener('click',function(){{\
-                    fetch('oxyn://api/agent/action?op='+encodeURIComponent(b.dataset.op),{{method:'POST'}}).then(function(){{setTimeout(function(){{location.reload();}},200);}});\
+                    fetch('vela://api/agent/action?op='+encodeURIComponent(b.dataset.op),{{method:'POST'}}).then(function(){{setTimeout(function(){{location.reload();}},200);}});\
                 }});\
             }});\
          }})();</script>",
@@ -404,7 +425,7 @@ pub fn render_agent(snap: &SharedUiSnapshot) -> String {
         pause_lbl = if snap.agent_task_paused { "Resume Task" } else { "Pause Task" },
         port = snap.agent_port,
     );
-    page_shell(snap.is_dark, "AI Agent - Oxyn", extra_css, &body)
+    page_shell(snap.is_dark, "AI Agent - Vela", extra_css, &body)
 }
 
 pub fn render_error(snap: &SharedUiSnapshot, kind: &str, url: &str, detail: &str) -> String {
@@ -412,31 +433,31 @@ pub fn render_error(snap: &SharedUiSnapshot, kind: &str, url: &str, detail: &str
     let safe_detail = esc(detail);
     let (title, heading, summary, show_cert_advanced) = match kind {
         "offline" => (
-            "No Internet - Oxyn",
+            "No Internet - Vela",
             "You appear to be offline",
-            "Oxyn could not reach the network. Check your Wi-Fi or Ethernet connection and try again.",
+            "Vela could not reach the network. Check your Wi-Fi or Ethernet connection and try again.",
             false,
         ),
         "dns" => (
-            "Site Not Found - Oxyn",
+            "Site Not Found - Vela",
             "This site can't be reached",
             "The domain name could not be resolved. Check the spelling of the address or your DNS settings.",
             false,
         ),
         "cert" => (
-            "Certificate Error - Oxyn",
+            "Certificate Error - Vela",
             "Your connection is not private",
             "The site's TLS certificate could not be verified. Attackers may be trying to intercept your connection.",
             true,
         ),
         "policy" => (
-            "Blocked by Policy - Oxyn",
-            "Navigation blocked by Oxyn security policy",
+            "Blocked by Policy - Vela",
+            "Navigation blocked by Vela security policy",
             "This request was blocked to protect your session or local privacy boundaries.",
             false,
         ),
         _ => (
-            "Page Load Error - Oxyn",
+            "Page Load Error - Vela",
             "Unable to load this page",
             "An unexpected network or page error interrupted loading.",
             false,
@@ -449,7 +470,7 @@ pub fn render_error(snap: &SharedUiSnapshot, kind: &str, url: &str, detail: &str
     };
     let advanced_block = if show_cert_advanced {
         "<details style=\"margin-top:16px\"><summary style=\"cursor:pointer;color:var(--ox-text-secondary)\">Advanced (not recommended)</summary>\
-         <p style=\"margin-top:8px;color:var(--ox-danger)\"><strong>Warning:</strong> Certificate errors usually indicate a misconfigured server, captive portal, or active man-in-the-middle attack. Oxyn does not allow blind click-through bypasses for invalid TLS certificates.</p></details>"
+         <p style=\"margin-top:8px;color:var(--ox-danger)\"><strong>Warning:</strong> Certificate errors usually indicate a misconfigured server, captive portal, or active man-in-the-middle attack. Vela does not allow blind click-through bypasses for invalid TLS certificates.</p></details>"
     } else {
         ""
     };
@@ -461,7 +482,7 @@ pub fn render_error(snap: &SharedUiSnapshot, kind: &str, url: &str, detail: &str
          {detail_p}\
          <div style=\"display:flex;gap:8px;margin-top:16px\">\
          <button id=\"err-back\">Go Back</button>{reload_btn}\
-         <a href=\"oxyn://newtab\"><button>New Tab</button></a>\
+         <a href=\"vela://newtab\"><button>New Tab</button></a>\
          </div>\
          {advanced_block}\
          </div>\
@@ -480,13 +501,13 @@ pub fn render_licenses(snap: &SharedUiSnapshot) -> String {
     let body = format!(
         "<div class=\"card\">\
          <h1>{} Open-Source Licenses &amp; Notices</h1>\
-         <p><a href=\"oxyn://about\">Back to About Oxyn</a></p>\
+         <p><a href=\"vela://about\">Back to About Vela</a></p>\
          <pre style=\"white-space:pre-wrap;font-family:'Cascadia Mono','Consolas',monospace;font-size:12px;background:var(--ox-bg-subtle);padding:14px;border-radius:8px;border:1px solid var(--ox-border-subtle)\">{}</pre>\
          </div>",
         Icon::Info.svg(20),
         esc(THIRD_PARTY_NOTICES),
     );
-    page_shell(snap.is_dark, "Licenses - Oxyn", "", &body)
+    page_shell(snap.is_dark, "Licenses - Vela", "", &body)
 }
 
 pub fn render_shortcuts(snap: &SharedUiSnapshot) -> String {
@@ -494,16 +515,19 @@ pub fn render_shortcuts(snap: &SharedUiSnapshot) -> String {
         ("Ctrl+T", "Open a new tab"),
         ("Ctrl+W", "Close current tab"),
         ("Ctrl+Shift+T", "Reopen last closed tab"),
+        ("Ctrl+Shift+A", "Search open and recently closed tabs"),
         ("Ctrl+Tab / Ctrl+1..9", "Switch between open tabs"),
         ("Ctrl+Shift+P", "Pin or unpin active tab"),
         ("Ctrl+L", "Focus address bar"),
         ("Ctrl+D", "Bookmark current page"),
+        ("Ctrl+P", "Print current page"),
+        ("Ctrl+Shift+S", "Save current page as PDF"),
         ("Ctrl+F / Esc", "Find in page / close find bar"),
         ("F5", "Reload current page"),
         ("F6 / Shift+F6", "Cycle keyboard focus across chrome and page"),
         ("F11", "Toggle fullscreen"),
         ("Ctrl+Shift+N", "Open Private Window (agent disabled)"),
-        ("Ctrl+Shift+A", "Toggle tracker blocker on current site"),
+        ("Ctrl+Shift+E", "Toggle tracker blocker on current site"),
         ("Ctrl+Shift+K", "AI Agent Kill Switch (immediate stop)"),
         ("Ctrl+/", "Open this keyboard shortcuts guide"),
     ];
@@ -516,13 +540,13 @@ pub fn render_shortcuts(snap: &SharedUiSnapshot) -> String {
     let body = format!(
         "<div class=\"card\">\
          <h1>{} Keyboard Shortcuts</h1>\
-         <p>Oxyn supports full keyboard navigation across tabs, toolbar, address bar, and web content.</p>\
+         <p>Vela supports full keyboard navigation across tabs, toolbar, address bar, and web content.</p>\
          {list}\
-         <p style=\"margin-top:16px\"><a href=\"oxyn://newtab\">Back to New Tab</a></p>\
+         <p style=\"margin-top:16px\"><a href=\"vela://newtab\">Back to New Tab</a></p>\
          </div>",
         Icon::Search.svg(20),
     );
-    page_shell(snap.is_dark, "Keyboard Shortcuts - Oxyn", "", &body)
+    page_shell(snap.is_dark, "Keyboard Shortcuts - Vela", "", &body)
 }
 
 pub fn render_welcome(snap: &SharedUiSnapshot) -> String {
@@ -569,9 +593,9 @@ pub fn render_welcome(snap: &SharedUiSnapshot) -> String {
                 var eng=skip?'duckduckgo':(document.querySelector('input[name=eng]:checked')||{{value:'duckduckgo'}}).value;\
                 var loc=skip?'en':(document.querySelector('input[name=loc]:checked')||{{value:'en'}}).value;\
                 var th=skip?'system':(document.querySelector('input[name=theme]:checked')||{{value:'system'}}).value;\
-                fetch('oxyn://api/settings/set?key=theme&value='+encodeURIComponent(th),{{method:'POST'}})\
-                  .then(function(){{return fetch('oxyn://api/welcome/complete?engine='+encodeURIComponent(eng)+'&locale='+encodeURIComponent(loc),{{method:'POST'}});}})\
-                  .then(function(){{location.href='oxyn://newtab';}});\
+                fetch('vela://api/settings/set?key=theme&value='+encodeURIComponent(th),{{method:'POST'}})\
+                  .then(function(){{return fetch('vela://api/welcome/complete?engine='+encodeURIComponent(eng)+'&locale='+encodeURIComponent(loc),{{method:'POST'}});}})\
+                  .then(function(){{location.href='vela://newtab';}});\
             }}\
             var g=document.getElementById('wk-go');if(g)g.addEventListener('click',function(){{finish(false);}});\
             var s=document.getElementById('wk-skip');if(s)s.addEventListener('click',function(){{finish(true);}});\
@@ -614,7 +638,7 @@ pub fn render_about_enhanced(snap: &SharedUiSnapshot, update_enabled: bool) -> S
     let updates_ui = if update_enabled {
         format!(
             "<div class=\"row\"><span>{lbl}</span><div><button id=\"oxyn-upd-check\">{btn}</button> <span id=\"oxyn-upd-res\"></span></div></div>\
-             <script>(function(){{var b=document.getElementById('oxyn-upd-check');var r=document.getElementById('oxyn-upd-res');if(b)b.addEventListener('click',function(){{b.disabled=true;r.textContent='Checking...';fetch('oxyn://api/update/check',{{method:'POST'}}).then(function(){{var n=0;var t=setInterval(function(){{n++;fetch('oxyn://api/update/status',{{method:'POST'}}).then(function(x){{return x.json();}}).then(function(s){{if(s.checking||(s.idle&&n<3))return;clearInterval(t);b.disabled=false;if(s.error)r.textContent='Failed: '+s.error;else if(s.update_available)r.textContent='New: '+s.latest_version;else r.textContent='Up to date ('+s.latest_version+')';}});if(n>=20){{clearInterval(t);b.disabled=false;r.textContent='Timed out.';}} }},1000);}});}});}})();</script>",
+             <script>(function(){{var b=document.getElementById('oxyn-upd-check');var r=document.getElementById('oxyn-upd-res');if(b)b.addEventListener('click',function(){{b.disabled=true;r.textContent='Checking...';fetch('vela://api/update/check',{{method:'POST'}}).then(function(){{var n=0;var t=setInterval(function(){{n++;fetch('vela://api/update/status',{{method:'POST'}}).then(function(x){{return x.json();}}).then(function(s){{if(s.checking||(s.idle&&n<3))return;clearInterval(t);b.disabled=false;if(s.error)r.textContent='Failed: '+s.error;else if(s.update_available)r.textContent='New: '+s.latest_version;else r.textContent='Up to date ('+s.latest_version+')';}});if(n>=20){{clearInterval(t);b.disabled=false;r.textContent='Timed out.';}} }},1000);}});}});}})();</script>",
             lbl = esc(tr.about_updates_label),
             btn = esc(tr.about_updates_check),
         )
@@ -634,8 +658,8 @@ pub fn render_about_enhanced(snap: &SharedUiSnapshot, update_enabled: bool) -> S
          {age_note}\
          <div class=\"row\"><span>{sbx_lbl}</span><code>{sbx}</code></div>\
          {updates_ui}\
-         <div class=\"row\"><span>{lic_lbl}</span><div><code>MPL-2.0</code> · <a href=\"oxyn://licenses\">Third-Party Notices</a></div></div>\
-         <div class=\"row\"><span>Shortcuts &amp; Help</span><a href=\"oxyn://shortcuts\">Keyboard Shortcuts (Ctrl+/)</a></div>\
+         <div class=\"row\"><span>{lic_lbl}</span><div><code>MPL-2.0</code> · <a href=\"vela://licenses\">Third-Party Notices</a></div></div>\
+         <div class=\"row\"><span>Shortcuts &amp; Help</span><a href=\"vela://shortcuts\">Keyboard Shortcuts (Ctrl+/)</a></div>\
          </div>",
         Icon::Info.svg(20),
         heading = esc(tr.about_heading),
@@ -665,13 +689,13 @@ pub fn render_downloads_clean(snap: &SharedUiSnapshot) -> String {
         };
         let actions = match d.status {
             DownloadStatus::InProgress => format!(
-                "<button onclick=\"fetch('oxyn://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">{}</button>",
+                "<button onclick=\"fetch('vela://api/downloads/cancel?id={}',{{method:'POST'}}).then(()=>location.reload())\">{}</button>",
                 d.id,
                 esc(tr.btn_cancel)
             ),
             DownloadStatus::Completed => format!(
-                "<button onclick=\"fetch('oxyn://api/downloads/open?id={}',{{method:'POST'}})\">{}</button> \
-                 <button onclick=\"fetch('oxyn://api/downloads/folder?id={}',{{method:'POST'}})\">{}</button>",
+                "<button onclick=\"fetch('vela://api/downloads/open?id={}',{{method:'POST'}})\">{}</button> \
+                 <button onclick=\"fetch('vela://api/downloads/folder?id={}',{{method:'POST'}})\">{}</button>",
                 d.id,
                 esc(tr.btn_open_file),
                 d.id,
@@ -710,7 +734,7 @@ pub fn render_bookmarks_clean(snap: &SharedUiSnapshot) -> String {
     for b in items {
         rows.push_str(&format!(
             "<div class=\"row bm-row\"><div><a href=\"{u}\">{t}</a><div style=\"font-size:12px;color:var(--ox-text-muted)\">{u}</div></div>\
-             <button onclick=\"fetch('oxyn://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">{rm}</button></div>",
+             <button onclick=\"fetch('vela://api/bookmarks/remove?id={id}',{{method:'POST'}}).then(()=>location.reload())\">{rm}</button></div>",
             id = b.id,
             u = safe_href(&b.url),
             t = esc(&b.title),
@@ -730,7 +754,7 @@ pub fn render_bookmarks_clean(snap: &SharedUiSnapshot) -> String {
          <h1 style=\"margin:0\">{} {}</h1>\
          <input id=\"bm-q\" type=\"search\" placeholder=\"Filter bookmarks...\"></div>\
          <p>{imp_lbl} <input type=\"file\" id=\"imp\" accept=\".html,.htm\"> \
-         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('oxyn://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">{imp_btn}</button></p>\
+         <button onclick=\"const f=document.getElementById('imp').files[0];if(!f)return;f.text().then(t=>fetch('vela://api/bookmarks/import',{{method:'POST',body:t}}).then(()=>location.reload()))\">{imp_btn}</button></p>\
          {rows}</div>\
          <script>(function(){{var q=document.getElementById('bm-q');if(q)q.addEventListener('input',function(){{var t=q.value.trim().toLowerCase();document.querySelectorAll('.bm-row').forEach(function(r){{r.style.display=!t||r.textContent.toLowerCase().indexOf(t)>=0?'':'none';}});}});}})();</script>",
         Icon::Bookmark.svg(20),

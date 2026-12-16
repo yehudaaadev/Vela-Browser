@@ -138,6 +138,8 @@ wrap_browser_process_handler! {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
             disable_builtin_password_manager();
             crate::scheme::register_oxyn_scheme_factory();
+            tabs::sync_web_color_scheme();
+            tabs::sync_network_privacy_prefs();
             window::create_main_window();
             tabs::open_startup_tabs();
         }
@@ -293,7 +295,7 @@ wrap_download_handler! {
                     false,
                 );
                 window::show_info_dialog(
-                    "Oxyn Download Blocked",
+                    "Vela Download Blocked",
                     &format!(
                         "Blocked executable/installer download from AI-controlled tab.\n\n\
                          File: {file_name}\n\
@@ -530,6 +532,9 @@ wrap_resource_request_handler! {
                 return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
             };
             let req_url = CefString::from(&req.url()).to_string();
+            if crate::scheme::is_internal_oxyn_url(&req_url) {
+                return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
+            }
             let referrer = CefString::from(&req.referrer_url()).to_string();
             if !referrer.is_empty() && !same_origin_url(&referrer, &req_url) {
                 let ref_cef = CefString::from(referrer.as_str());
@@ -608,12 +613,35 @@ wrap_display_handler! {
 
         fn on_favicon_urlchange(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             icon_urls: Option<&mut CefStringList>,
         ) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
-            let first = icon_urls.and_then(|list| list.clone().into_iter().next());
-            tabs::update_tab_favicon(self.tab_id, first);
+            let first = icon_urls.and_then(|list| {
+                list.clone().into_iter().find(|u| {
+                    let lower = u.to_ascii_lowercase();
+                    lower.starts_with("https://") || lower.starts_with("http://")
+                })
+            });
+            tabs::update_tab_favicon(self.tab_id, first.clone());
+            if let Some(url) = first
+                && !tabs::has_cached_favicon(&url)
+                && let Some(b) = browser
+                && let Some(host) = b.host()
+            {
+                let cef_url = CefString::from(url.as_str());
+                let mut cb = OxynFaviconCallback::new(self.tab_id, url);
+                host.download_image(Some(&cef_url), 1, 32, 0, Some(&mut cb));
+            }
+        }
+
+        fn on_fullscreen_mode_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            fullscreen: ::std::os::raw::c_int,
+        ) {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            tabs::set_tab_content_fullscreen(self.tab_id, fullscreen != 0);
         }
 
         fn on_console_message(
@@ -636,6 +664,11 @@ wrap_display_handler! {
                 return 1;
             }
             0
+        }
+
+        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
+            debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            tabs::set_tab_load_progress(self.tab_id, progress as f32);
         }
     }
 }
@@ -665,7 +698,7 @@ fn inject_cosmetic_css(frame: &mut Frame, page_url: &str) {
         }})();"
     );
     let js = CefString::from(script.as_str());
-    let script_url = CefString::from("oxyn://cosmetic-filter");
+    let script_url = CefString::from("vela://cosmetic-filter");
     frame.execute_java_script(Some(&js), Some(&script_url), 0);
 }
 
@@ -732,7 +765,7 @@ wrap_load_handler! {
                 && scroll_y > 0
             {
                 let js = CefString::from(format!("window.scrollTo(0, {scroll_y});").as_str());
-                let script_url = CefString::from("oxyn://restore-scroll");
+                let script_url = CefString::from("vela://restore-scroll");
                 frame.execute_java_script(Some(&js), Some(&script_url), 0);
             }
         }
@@ -758,7 +791,7 @@ wrap_load_handler! {
                 && let Some((http_url, host)) = tabs::take_pending_http_upgrade(self.tab_id)
             {
                 let warn_url = format!(
-                    "oxyn://https-warning?url={}&host={}",
+                    "vela://https-warning?url={}&host={}",
                     percent_encode_component(&http_url),
                     percent_encode_component(&host)
                 );
@@ -897,7 +930,7 @@ pub fn run_sleep_probe(browser: &Browser) {
         let js = CefString::from(
             "(function(){try{var m=Array.from(document.querySelectorAll('audio,video')).some(function(e){return !e.paused&&!e.ended&&!e.muted&&e.readyState>2;});console.log('__OXYN_SLEEP_PROBE__:'+(m?1:0)+':'+Math.round(window.scrollY||0));}catch(_){console.log('__OXYN_SLEEP_PROBE__:0:0');}})();",
         );
-        let script_url = CefString::from("oxyn://sleep-probe");
+        let script_url = CefString::from("vela://sleep-probe");
         frame.execute_java_script(Some(&js), Some(&script_url), 0);
     }
 }
@@ -1089,6 +1122,101 @@ const CTX_RELOAD: i32 = 26501;
 const CTX_COPY_LINK: i32 = 26502;
 const CTX_OPEN_NEW_TAB: i32 = 26503;
 const CTX_INSPECT: i32 = 26504;
+const CTX_SAVE_PDF: i32 = 26505;
+
+wrap_download_image_callback! {
+    struct OxynFaviconCallback {
+        tab_id: TabId,
+        url: String,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            let Some(img) = image else {
+                return;
+            };
+            if img.is_empty() != 0 {
+                return;
+            }
+            let mut w: ::std::os::raw::c_int = 0;
+            let mut h: ::std::os::raw::c_int = 0;
+            let Some(bin) = img.as_bitmap(
+                1.0,
+                ColorType::from(sys::cef_color_type_t::CEF_COLOR_TYPE_BGRA_8888),
+                AlphaType::from(sys::cef_alpha_type_t::CEF_ALPHA_TYPE_PREMULTIPLIED),
+                Some(&mut w),
+                Some(&mut h),
+            ) else {
+                return;
+            };
+            if !(1..=128).contains(&w) || !(1..=128).contains(&h) {
+                return;
+            }
+            let expected = (w as usize) * (h as usize) * 4;
+            if bin.size() < expected {
+                return;
+            }
+            let mut buf = vec![0u8; expected];
+            let copied = bin.data(Some(&mut buf), 0);
+            if copied == expected {
+                tabs::store_tab_favicon_bitmap(
+                    self.tab_id,
+                    self.url.clone(),
+                    w as u32,
+                    h as u32,
+                    buf,
+                );
+            }
+        }
+    }
+}
+
+wrap_pdf_print_callback! {
+    pub struct OxynPdfPrintCallback {
+        download_id: u32,
+        url: String,
+        file_name: String,
+        full_path: String,
+    }
+
+    impl PdfPrintCallback {
+        fn on_pdf_print_finished(&self, _path: Option<&CefString>, ok: ::std::os::raw::c_int) {
+            if ok != 0 {
+                let size = std::fs::metadata(&self.full_path)
+                    .map(|m| m.len() as i64)
+                    .unwrap_or(0);
+                tabs::upsert_download(
+                    self.download_id,
+                    &self.url,
+                    &self.file_name,
+                    &self.full_path,
+                    size,
+                    size,
+                    oxyn_core::downloads::DownloadStatus::Completed,
+                );
+            } else {
+                tabs::upsert_download(
+                    self.download_id,
+                    &self.url,
+                    &self.file_name,
+                    &self.full_path,
+                    0,
+                    0,
+                    oxyn_core::downloads::DownloadStatus::Cancelled,
+                );
+                window::show_info_dialog(
+                    "Save as PDF",
+                    "Could not write the PDF file to the selected location.",
+                );
+            }
+        }
+    }
+}
 
 wrap_context_menu_handler! {
     struct OxynContextMenuHandler {
@@ -1109,8 +1237,10 @@ wrap_context_menu_handler! {
             let _ = m.clear();
             let back = CefString::from("Back");
             let reload = CefString::from("Reload");
+            let save_pdf = CefString::from("Save as PDF...");
             let _ = m.add_item(CTX_BACK, Some(&back));
             let _ = m.add_item(CTX_RELOAD, Some(&reload));
+            let _ = m.add_item(CTX_SAVE_PDF, Some(&save_pdf));
 
             if let Some(p) = params {
                 let link = CefString::from(&p.link_url()).to_string();
@@ -1145,6 +1275,10 @@ wrap_context_menu_handler! {
                 }
                 CTX_RELOAD => {
                     tabs::reload_active();
+                    1
+                }
+                CTX_SAVE_PDF => {
+                    tabs::save_active_tab_as_pdf();
                     1
                 }
                 CTX_COPY_LINK => {

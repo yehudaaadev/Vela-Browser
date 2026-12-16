@@ -37,6 +37,21 @@ jobs:
           "CEF_PATH=$cefDir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "$cefDir" | Out-File -FilePath $env:GITHUB_PATH -Append
 
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Build and audit Svelte UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+          npm ls --depth=0
+          npm audit --audit-level=high
+
       - name: Build workspace
         run: cargo build --workspace
 

@@ -1,7 +1,7 @@
 //! Vector icon library based on Lucide Icons (ISC License).
 //!
 //! Geometry is defined once on a 24x24 viewBox and rendered both in native Win32
-//! chrome (scaled cleanly to any DPI) and as inline `<svg>` in `oxyn://` pages.
+//! chrome (scaled cleanly to any DPI) and as inline `<svg>` in `vela://` pages.
 
 use windows_sys::Win32::{
     Foundation::RECT,
@@ -36,10 +36,13 @@ pub enum Icon {
     Download,
     Settings,
     Info,
+    Globe,
+    FileText,
+    ChevronRight,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Primitive {
+pub(crate) enum Primitive {
     Line(f32, f32, f32, f32),
     Polyline(&'static [(f32, f32)]),
     Circle(f32, f32, f32),
@@ -47,7 +50,7 @@ enum Primitive {
 }
 
 impl Icon {
-    fn primitives(self) -> &'static [Primitive] {
+    pub(crate) fn primitives(self) -> &'static [Primitive] {
         match self {
             Self::ArrowLeft => &[
                 Primitive::Line(19.0, 12.0, 5.0, 12.0),
@@ -223,10 +226,34 @@ impl Icon {
                 Primitive::Line(12.0, 11.0, 12.0, 16.5),
                 Primitive::Line(12.0, 7.5, 12.0, 8.2),
             ],
+            Self::Globe => &[
+                Primitive::Circle(12.0, 12.0, 8.5),
+                Primitive::Line(3.8, 12.0, 20.2, 12.0),
+                Primitive::Polyline(&[
+                    (12.0, 3.5),
+                    (15.2, 7.5),
+                    (15.2, 16.5),
+                    (12.0, 20.5),
+                    (8.8, 16.5),
+                    (8.8, 7.5),
+                    (12.0, 3.5),
+                ]),
+            ],
+            Self::FileText => &[
+                Primitive::RoundBox(5.0, 3.0, 19.0, 21.0, 2.0),
+                Primitive::Line(8.5, 9.0, 15.5, 9.0),
+                Primitive::Line(8.5, 13.0, 15.5, 13.0),
+                Primitive::Line(8.5, 17.0, 13.0, 17.0),
+            ],
+            Self::ChevronRight => &[Primitive::Polyline(&[
+                (9.0, 6.0),
+                (15.0, 12.0),
+                (9.0, 18.0),
+            ])],
         }
     }
 
-    /// Renders an inline `<svg>` string for `oxyn://` internal pages (strict CSP safe).
+    /// Renders an inline `<svg>` string for `vela://` internal pages (strict CSP safe).
     pub fn svg(self, size_px: u32) -> String {
         let mut inner = String::new();
         for p in self.primitives() {
@@ -352,6 +379,9 @@ mod tests {
             Icon::Download,
             Icon::Settings,
             Icon::Info,
+            Icon::Globe,
+            Icon::FileText,
+            Icon::ChevronRight,
         ];
         for icon in all {
             let s = icon.svg(16);

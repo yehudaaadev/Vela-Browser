@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Vela Browser — Vela Orbit Brand Presentation</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --text: #10141d;
+      --muted: #667085;
+      --border: #e2e5ec;
+    }
+    body {
+      margin: 0;
+      padding: 48px 32px;
+      font-family: 'Geist', 'Inter', 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 1040px; margin: 0 auto; display: grid; gap: 28px; }
+    h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
+    p.sub { margin: 6px 0 0; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      min-height: 150px;
+    }
+    .card.dark { background: #10141d; color: #f4f5f7; border-color: #1e2433; }
+    .cap { font-size: 12px; color: var(--muted); }
+    .card.dark .cap { color: #929baa; }
+    .swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+    .swatch { border-radius: 10px; padding: 14px; border: 1px solid var(--border); font-size: 12px; }
+    .chip { height: 48px; border-radius: 8px; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Vela Browser — Vela Orbit</h1>
+      <p class="sub">Quietly distinctive. Effortlessly modern.</p>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <img src="../logo/vela-horizontal.svg" height="44" alt="Vela horizontal" />
+        <span class="cap">Horizontal Lockup</span>
+      </div>
+      <div class="card">
+        <img src="../logo/vela-symbol.svg" width="56" height="56" alt="Vela symbol" />
+        <span class="cap">Primary Symbol</span>
+      </div>
+      <div class="card dark">
+        <img src="../logo/vela-white.svg" width="56" height="56" alt="Vela white" />
+        <span class="cap">Dark Surface (White)</span>
+      </div>
+      <div class="card">
+        <img src="../icons/app-icon-256.png" width="64" height="64" alt="Vela app icon" />
+        <span class="cap">App Icon (256px)</span>
+      </div>
+      <div class="card">
+        <img src="../logo/vela-black.svg" width="48" height="48" alt="Vela black" />
+        <span class="cap">Monochrome Black</span>
+      </div>
+      <div class="card">
+        <img src="../logo/vela-blue.svg" width="48" height="48" alt="Vela blue" />
+        <span class="cap">Electric Blue (#648CFF)</span>
+      </div>
+    </section>
+
+    <section class="swatches">
+      <div class="swatch"><div class="chip" style="background:#10141D"></div><strong>Midnight</strong><div>#10141D</div></div>
+      <div class="swatch"><div class="chip" style="background:#648CFF"></div><strong>Electric Blue</strong><div>#648CFF</div></div>
+      <div class="swatch"><div class="chip" style="background:#F4F5F7;border:1px solid #d0d5dd"></div><strong>Off White</strong><div>#F4F5F7</div></div>
+      <div class="swatch"><div class="chip" style="background:#929BAA"></div><strong>Slate</strong><div>#929BAA</div></div>
+      <div class="swatch"><div class="chip" style="background:#0D1117"></div><strong>Dark Bg</strong><div>#0D1117</div></div>
+    </section>
+  </div>
+</body>
+</html>

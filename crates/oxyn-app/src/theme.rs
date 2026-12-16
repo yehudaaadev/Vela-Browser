@@ -103,7 +103,7 @@ impl ThemePalette {
             bg_toolbar_btn: t.bg_canvas.to_colorref(),
             bg_toolbar_btn_hover: t.bg_surface_hover.to_colorref(),
             bg_toolbar_btn_pressed: t.bg_surface_pressed.to_colorref(),
-            bg_address: t.bg_surface.to_colorref(),
+            bg_address: t.bg_surface_subtle.to_colorref(),
             bg_tab_inactive: t.bg_surface_subtle.to_colorref(),
             bg_tab_active: t.bg_surface.to_colorref(),
             bg_tab_slept: t.bg_canvas.to_colorref(),

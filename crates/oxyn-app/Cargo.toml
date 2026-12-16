@@ -31,4 +31,6 @@ url.workspace = true
 oxyn-fuzz = { path = "../oxyn-fuzz" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+windows-numerics.workspace = true
 windows-sys.workspace = true

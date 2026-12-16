@@ -3,9 +3,13 @@ pub mod cdp;
 pub mod cef_app;
 pub mod config;
 pub mod crash;
+pub mod d2d;
+pub mod default_browser;
 pub mod i18n;
 pub mod icons;
+pub mod ipc;
 pub mod pages;
+pub mod popups;
 pub mod scheme;
 pub mod tabs;
 pub mod theme;
@@ -40,7 +44,7 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
 
     let switch = cef::CefString::from("type");
     let is_browser_process = cmd_line.has_switch(Some(&switch)) != 1;
-    // Pass OxynApp to execute_process so subprocesses (NetworkService, renderer) also register the custom oxyn:// scheme.
+    // Pass OxynApp to execute_process so subprocesses (NetworkService, renderer) also register the custom vela:// scheme.
     let mut app = cef_app::OxynApp::new();
     let ret = execute_process(
         Some(args.as_main_args()),
@@ -79,12 +83,21 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         return Ok(());
     }
 
+    let _instance_guard = if !cfg.private_window {
+        match ipc::acquire_or_forward(&cfg.start_urls) {
+            ipc::InstanceAcquire::Primary(guard) => Some(guard),
+            ipc::InstanceAcquire::ForwardedToExisting => return Ok(()),
+        }
+    } else {
+        None
+    };
+
     let sandbox_active = cfg!(all(target_os = "windows", feature = "sandbox"))
         && !sandbox_info.is_null()
         && !cfg.no_sandbox;
 
     crash::install_panic_hook();
-    crash::begin_session();
+    let unclean_exit = crash::begin_session();
 
     if !sandbox_active {
         if !cfg!(debug_assertions) && !cfg.no_sandbox {
@@ -95,7 +108,7 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
             );
             crash::end_session();
             return Err(
-                "Refusing to run release build without CEF sandbox. Run the bundled oxyn-app.exe (via bootstrap.exe) or pass --no-sandbox explicitly."
+                "Refusing to run release build without CEF sandbox. Run the bundled vela.exe (via bootstrap.exe) or pass --no-sandbox explicitly."
                     .to_string(),
             );
         }
@@ -184,6 +197,7 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
 
     tabs::set_sandbox_active(sandbox_active);
     tabs::init_config(cfg);
+    tabs::set_unclean_exit_detected(unclean_exit);
     if profile_startup {
         eprintln!(
             "[oxyn][profile] pre_cef_init={}ms",

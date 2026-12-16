@@ -8,8 +8,8 @@ use std::{
 
 use cef::{
     Browser, CefString, ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplFrame,
-    ImplRequestContext, ImplTask, Registration, Task, ThreadId, WrapTask, currently_on, post_task,
-    rc::Rc, wrap_task,
+    ImplPreferenceManager, ImplRequestContext, ImplTask, ImplValue, Registration, Task, ThreadId,
+    WrapTask, currently_on, post_task, rc::Rc, wrap_task,
 };
 use oxyn_agent::{AgentServerConfig, AgentServerHandle, AgentTabInfo, AuditLogger, ElementRef};
 use oxyn_core::{
@@ -31,6 +31,37 @@ use crate::{
     window,
 };
 
+#[derive(Clone)]
+pub struct FaviconBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Arc<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedTabEntry {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabSearchEntry {
+    Open {
+        id: TabId,
+        title: String,
+        url: String,
+        is_active: bool,
+        pinned: bool,
+        slept: bool,
+        is_ai: bool,
+    },
+    Closed {
+        closed_index: usize,
+        title: String,
+        url: String,
+    },
+}
+
 #[derive(Default)]
 pub struct TabRuntime {
     pub browser: Option<Browser>,
@@ -45,6 +76,8 @@ pub struct TabRuntime {
     pub agent_controlled: bool,
     pub snapshot_elements: HashMap<String, ElementRef>,
     pub zoom_level: f64,
+    pub favicon_bitmap: Option<FaviconBitmap>,
+    pub load_progress: f32,
     /// Renderer died for this tab; the tab shows a local crash page until reloaded.
     pub crashed: bool,
     /// Set when the browser must be recreated with the crash page for this tab.
@@ -92,10 +125,15 @@ pub struct BrowserState {
     pub permissions: PermissionStore,
     pub downloads: Vec<DownloadRecord>,
     pub cancelled_downloads: HashSet<u32>,
-    pub closed_tabs: Vec<String>,
+    pub closed_tabs: Vec<ClosedTabEntry>,
+    pub favicon_cache: HashMap<String, FaviconBitmap>,
+    pub unclean_exit_detected: bool,
+    pub pending_restore_tabs: Vec<SessionTab>,
+    pub next_pdf_download_id: u32,
     pub https_first: HttpsFirstPolicy,
     pub pending_http_upgrade: HashMap<TabId, (String, String)>,
     pub load_waiters: HashMap<TabId, Vec<std::sync::mpsc::SyncSender<()>>>,
+    pub last_agent_activity: Option<Instant>,
 }
 
 impl Default for BrowserState {
@@ -132,6 +170,11 @@ impl Default for BrowserState {
                 clear_on_exit: false,
                 first_run_completed: false,
                 locale: "en".to_string(),
+                auto_update_notify: true,
+                dismissed_update_version: String::new(),
+                doh_provider: "cloudflare".to_string(),
+                proxy_mode: "system".to_string(),
+                proxy_server: String::new(),
                 private_window: false,
                 safe_mode: false,
             },
@@ -144,9 +187,14 @@ impl Default for BrowserState {
             downloads: Vec::new(),
             cancelled_downloads: HashSet::new(),
             closed_tabs: Vec::new(),
+            favicon_cache: HashMap::new(),
+            unclean_exit_detected: false,
+            pending_restore_tabs: Vec::new(),
+            next_pdf_download_id: 900_000,
             https_first: HttpsFirstPolicy::new(true),
             pending_http_upgrade: HashMap::new(),
             load_waiters: HashMap::new(),
+            last_agent_activity: None,
         }
     }
 }
@@ -185,6 +233,12 @@ pub struct SharedUiSnapshot {
     pub memory_pressure_sleep_pct: u32,
     pub total_blocked_session: u64,
     pub data_dir: String,
+    pub default_browser_registered: bool,
+    pub default_browser_active: bool,
+    pub auto_update_notify: bool,
+    pub doh_provider: String,
+    pub proxy_mode: String,
+    pub proxy_server: String,
 }
 
 impl Default for SharedUiSnapshot {
@@ -210,6 +264,12 @@ impl Default for SharedUiSnapshot {
             memory_pressure_sleep_pct: 80,
             total_blocked_session: 0,
             data_dir: config::user_data_dir().display().to_string(),
+            default_browser_registered: false,
+            default_browser_active: false,
+            auto_update_notify: true,
+            doh_provider: "cloudflare".to_string(),
+            proxy_mode: "system".to_string(),
+            proxy_server: String::new(),
         }
     }
 }
@@ -253,6 +313,12 @@ pub fn sync_shared_ui_snapshot() {
             memory_pressure_sleep_pct: s.config.memory_pressure_sleep_pct,
             total_blocked_session: total_blocked,
             data_dir: config::user_data_dir().display().to_string(),
+            default_browser_registered: crate::default_browser::is_registered_hkcu(),
+            default_browser_active: crate::default_browser::is_default_browser_hkcu(),
+            auto_update_notify: s.config.auto_update_notify,
+            doh_provider: s.config.doh_provider.clone(),
+            proxy_mode: s.config.proxy_mode.clone(),
+            proxy_server: s.config.proxy_server.clone(),
         }
     });
     if let Ok(mut g) = shared_ui_lock().write() {
@@ -287,13 +353,29 @@ fn dispatch_to_ui(f: impl FnOnce() + Send + 'static) {
     let _ = post_task(ThreadId::UI, Some(&mut task));
 }
 
+fn dispatch_to_ui_wait(f: impl FnOnce() + Send + 'static) {
+    if currently_on(ThreadId::UI) != 0 {
+        f();
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let mut task = UiClosureTask::new(Arc::new(std::sync::Mutex::new(Some(Box::new(move || {
+        f();
+        let _ = tx.send(());
+    })))));
+    if post_task(ThreadId::UI, Some(&mut task)) != 0 {
+        let _ = rx.recv_timeout(Duration::from_millis(500));
+    }
+}
+
 pub fn recent_audit_entries(limit: usize) -> Vec<String> {
     AuditLogger::new(config::audit_log_path()).read_recent(limit)
 }
 
 pub fn apply_setting_api(key: String, value: String) {
-    dispatch_to_ui(move || {
+    dispatch_to_ui_wait(move || {
         let mut theme_changed = false;
+        let mut net_changed = false;
         with_state_mut(|s| {
             match key.as_str() {
                 "theme" => {
@@ -339,6 +421,21 @@ pub fn apply_setting_api(key: String, value: String) {
                         s.config.memory_pressure_sleep_pct = pct.min(99);
                     }
                 }
+                "auto_update_notify" => {
+                    s.config.auto_update_notify = value == "true" || value == "1";
+                }
+                "doh_provider" => {
+                    s.config.doh_provider = config::normalize_doh_provider(&value);
+                    net_changed = true;
+                }
+                "proxy_mode" => {
+                    s.config.proxy_mode = config::normalize_proxy_mode(&value);
+                    net_changed = true;
+                }
+                "proxy_server" => {
+                    s.config.proxy_server = config::sanitize_proxy_server(&value);
+                    net_changed = true;
+                }
                 _ => {}
             }
             save_config_if_allowed(&s.config);
@@ -347,13 +444,17 @@ pub fn apply_setting_api(key: String, value: String) {
         if theme_changed {
             window::refresh_theme_ui();
         }
+        if net_changed {
+            sync_network_privacy_prefs();
+        }
     });
 }
 
 pub fn reset_settings_section_api(section: String) {
-    dispatch_to_ui(move || {
+    dispatch_to_ui_wait(move || {
         let def = config::PersistedConfig::default();
         let mut theme_changed = false;
+        let mut net_changed = false;
         with_state_mut(|s| {
             match section.as_str() {
                 "general" => {
@@ -368,6 +469,10 @@ pub fn reset_settings_section_api(section: String) {
                     s.config.clear_on_exit = def.clear_on_exit;
                     s.config.history_enabled = def.history_enabled;
                     s.history.enabled = def.history_enabled && !s.config.private_window;
+                    s.config.doh_provider = def.doh_provider;
+                    s.config.proxy_mode = def.proxy_mode;
+                    s.config.proxy_server = def.proxy_server;
+                    net_changed = true;
                 }
                 "adblock" => {
                     s.config.adblock_enabled = def.adblock_enabled;
@@ -395,6 +500,9 @@ pub fn reset_settings_section_api(section: String) {
         if theme_changed {
             window::refresh_theme_ui();
         }
+        if net_changed {
+            sync_network_privacy_prefs();
+        }
     });
 }
 
@@ -414,10 +522,60 @@ pub fn agent_action_api(action: String) {
                 let _ = stop_agent_task();
             }
             "copy_token" => copy_agent_token_to_clipboard(),
+            "register_mcp" => register_mcp_clients(),
             _ => {}
         }
         sync_shared_ui_snapshot();
     });
+}
+
+fn register_mcp_clients() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let stdio_exe = dir.join("oxyn-mcp-stdio.exe");
+    let cmd_str = if stdio_exe.is_file() {
+        stdio_exe.to_string_lossy().into_owned()
+    } else {
+        "oxyn-mcp-stdio.exe".to_string()
+    };
+    let Some(home) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let targets = [
+        home.join(".claude.json"),
+        home.join(".cursor").join("mcp.json"),
+        home.join(".gemini").join("antigravity").join("mcp_config.json"),
+    ];
+    for path in targets {
+        let should_write = path.is_file() || path.parent().is_some_and(|p| p.is_dir());
+        if !should_write {
+            continue;
+        }
+        let mut root: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let Some(obj) = root.as_object_mut() else {
+            continue;
+        };
+        let servers = obj
+            .entry("mcpServers")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(map) = servers.as_object_mut() {
+            map.insert(
+                "oxyn".to_string(),
+                serde_json::json!({ "command": cmd_str }),
+            );
+        }
+        if let Ok(pretty) = serde_json::to_string_pretty(&root) {
+            let _ = std::fs::write(&path, pretty);
+        }
+    }
 }
 
 pub fn init_config(cfg: AppConfig) {
@@ -505,6 +663,210 @@ pub fn move_tab_by(id: TabId, delta: isize) {
     }
 }
 
+pub fn set_unclean_exit_detected(unclean: bool) {
+    with_state_mut(|s| s.unclean_exit_detected = unclean);
+}
+
+pub fn pending_restore_info() -> Option<(usize, bool)> {
+    with_state(|s| {
+        if s.pending_restore_tabs.is_empty() {
+            None
+        } else {
+            Some((s.pending_restore_tabs.len(), s.unclean_exit_detected))
+        }
+    })
+}
+
+pub fn restore_pending_session() {
+    let tabs_to_restore = with_state_mut(|s| std::mem::take(&mut s.pending_restore_tabs));
+    if tabs_to_restore.is_empty() {
+        window::sync_recovery_banner();
+        return;
+    }
+    let single_newtab = with_state(|s| {
+        let list = s.manager.tabs();
+        if list.len() == 1 && config::is_start_page_url(&list[0].url) {
+            Some(list[0].id)
+        } else {
+            None
+        }
+    });
+
+    let mut opened_any = false;
+    for st in &tabs_to_restore {
+        if !is_restorable_url(&st.url) {
+            continue;
+        }
+        let tid = open_tab_internal(Some(&st.url), false);
+        opened_any = true;
+        if st.pinned {
+            with_state_mut(|s| {
+                if let Some(t) = s.manager.get_mut(tid) {
+                    t.pinned = true;
+                }
+            });
+        }
+    }
+    if opened_any && let Some(blank_id) = single_newtab {
+        close_tab(blank_id);
+    }
+    save_session();
+    window::sync_recovery_banner();
+    window::sync_chrome_ui();
+}
+
+pub fn dismiss_pending_session() {
+    with_state_mut(|s| s.pending_restore_tabs.clear());
+    save_session();
+    window::sync_recovery_banner();
+}
+
+pub fn apply_emulated_color_scheme_to_browser(browser: &Browser) {
+    let mode = with_state(|s| s.config.theme);
+    let scheme_str = if mode.is_dark() { "dark" } else { "light" };
+    let params_json = format!(
+        "{{\"media\":\"\",\"features\":[{{\"name\":\"prefers-color-scheme\",\"value\":\"{scheme_str}\"}}]}}"
+    );
+    let method = CefString::from("Emulation.setEmulatedMedia");
+    let params_cef = CefString::from(params_json.as_str());
+    let mut dict = cef::parse_json(Some(&params_cef), cef::JsonParserOptions::default())
+        .and_then(|v| v.dictionary());
+    if let Some(host) = browser.host() {
+        let _ = host.execute_dev_tools_method(0, Some(&method), dict.as_mut());
+    }
+}
+
+pub fn sync_network_privacy_prefs() {
+    let (doh_provider, proxy_mode, proxy_server) = with_state(|s| {
+        (
+            s.config.doh_provider.clone(),
+            s.config.proxy_mode.clone(),
+            s.config.proxy_server.clone(),
+        )
+    });
+    let Some(ctx) = cef::request_context_get_global_context() else {
+        return;
+    };
+
+    if let Some(template) = config::doh_template_for_provider(&doh_provider) {
+        if let Some(mut mode_val) = cef::value_create() {
+            let s = CefString::from("secure");
+            mode_val.set_string(Some(&s));
+            let name = CefString::from("dns_over_https.mode");
+            let mut err = CefString::default();
+            let _ = ctx.set_preference(Some(&name), Some(&mut mode_val), Some(&mut err));
+        }
+        if let Some(mut tpl_val) = cef::value_create() {
+            let s = CefString::from(template);
+            tpl_val.set_string(Some(&s));
+            let name = CefString::from("dns_over_https.templates");
+            let mut err = CefString::default();
+            let _ = ctx.set_preference(Some(&name), Some(&mut tpl_val), Some(&mut err));
+        }
+    } else if let Some(mut mode_val) = cef::value_create() {
+        let s = CefString::from("off");
+        mode_val.set_string(Some(&s));
+        let name = CefString::from("dns_over_https.mode");
+        let mut err = CefString::default();
+        let _ = ctx.set_preference(Some(&name), Some(&mut mode_val), Some(&mut err));
+    }
+
+    let proxy_json = match proxy_mode.as_str() {
+        "direct" => serde_json::json!({ "mode": "direct" }),
+        "custom" if !proxy_server.is_empty() => serde_json::json!({
+            "mode": "fixed_servers",
+            "server": proxy_server,
+            "bypass_list": "localhost,127.0.0.1,<local>"
+        }),
+        "pac" if proxy_server.starts_with("https://") || proxy_server.starts_with("http://") => {
+            serde_json::json!({
+                "mode": "pac_script",
+                "pac_url": proxy_server
+            })
+        }
+        _ => serde_json::json!({ "mode": "system" }),
+    };
+    let proxy_cef = CefString::from(proxy_json.to_string().as_str());
+    if let Some(mut val) = cef::parse_json(Some(&proxy_cef), cef::JsonParserOptions::default()) {
+        let name = CefString::from("proxy");
+        let mut err = CefString::default();
+        let _ = ctx.set_preference(Some(&name), Some(&mut val), Some(&mut err));
+    }
+}
+
+pub fn sync_web_color_scheme() {
+    let mode = with_state(|s| s.config.theme);
+    let variant = match mode {
+        crate::theme::ThemeMode::Light => cef::ColorVariant::LIGHT,
+        crate::theme::ThemeMode::Dark => cef::ColorVariant::DARK,
+        crate::theme::ThemeMode::System => cef::ColorVariant::SYSTEM,
+    };
+    if let Some(ctx) = cef::request_context_get_global_context() {
+        ctx.set_chrome_color_scheme(variant, 0);
+    }
+    let scheme_str = if mode.is_dark() { "dark" } else { "light" };
+    let params_json = format!(
+        "{{\"media\":\"\",\"features\":[{{\"name\":\"prefers-color-scheme\",\"value\":\"{scheme_str}\"}}]}}"
+    );
+    let browsers: Vec<Browser> = with_state(|s| {
+        s.runtime
+            .values()
+            .filter_map(|r| r.browser.clone())
+            .collect()
+    });
+    let method = CefString::from("Emulation.setEmulatedMedia");
+    let params_cef = CefString::from(params_json.as_str());
+    let mut dict = cef::parse_json(Some(&params_cef), cef::JsonParserOptions::default())
+        .and_then(|v| v.dictionary());
+    for b in browsers {
+        if let Some(host) = b.host() {
+            let _ = host.execute_dev_tools_method(0, Some(&method), dict.as_mut());
+        }
+    }
+}
+
+pub fn register_default_browser_api() {
+    dispatch_to_ui(|| {
+        let _ = crate::default_browser::register_capabilities_hkcu();
+        crate::default_browser::open_windows_default_apps_settings();
+        sync_shared_ui_snapshot();
+    });
+}
+
+pub fn unregister_default_browser_api() {
+    dispatch_to_ui(|| {
+        let _ = crate::default_browser::unregister_capabilities_hkcu();
+        sync_shared_ui_snapshot();
+    });
+}
+
+pub fn set_tab_content_fullscreen(tab_id: TabId, fullscreen: bool) {
+    let is_active = with_state(|s| s.manager.active_tab() == Some(tab_id));
+    if fullscreen {
+        if is_active {
+            window::set_content_fullscreen(true);
+        }
+    } else {
+        window::set_content_fullscreen(false);
+    }
+}
+
+pub fn exit_active_dom_fullscreen() {
+    let browser = with_state(|s| {
+        let active = s.manager.active_tab()?;
+        s.runtime.get(&active).and_then(|r| r.browser.clone())
+    });
+    if let Some(b) = browser
+        && let Some(frame) = b.main_frame()
+    {
+        let code = CefString::from(
+            "if(document.fullscreenElement){document.exitFullscreen().catch(function(){});}",
+        );
+        let url = CefString::from("");
+        frame.execute_java_script(Some(&code), Some(&url), 0);
+    }
+}
+
 pub fn print_active_tab() {
     let browser = with_state(|s| {
         let active = s.manager.active_tab()?;
@@ -517,80 +879,315 @@ pub fn print_active_tab() {
     }
 }
 
-/// Local-only bookmark + history URL suggestions for the address bar (zero network calls).
-pub fn suggest_local_urls(query: &str, max_items: usize) -> Vec<(String, String)> {
+pub fn save_active_tab_as_pdf() {
+    let Some((main_hwnd, browser, url, title, download_id)) = with_state_mut(|s| {
+        let active = s.manager.active_tab()?;
+        let browser = s.runtime.get(&active).and_then(|r| r.browser.clone())?;
+        let tab = s.manager.get(active)?;
+        s.next_pdf_download_id = s.next_pdf_download_id.saturating_add(1);
+        Some((
+            s.main_hwnd,
+            browser,
+            tab.url.clone(),
+            tab.title.clone(),
+            s.next_pdf_download_id,
+        ))
+    }) else {
+        return;
+    };
+
+    let Some(target_path) = window::prompt_save_pdf_path(main_hwnd, &title) else {
+        return;
+    };
+    let full_path = target_path.to_string_lossy().into_owned();
+    let file_name = target_path
+        .file_name()
+        .map(|n| sanitize_display_name(&n.to_string_lossy()))
+        .unwrap_or_else(|| "page.pdf".to_string());
+
+    upsert_download(
+        download_id,
+        &url,
+        &file_name,
+        &full_path,
+        0,
+        0,
+        DownloadStatus::InProgress,
+    );
+
+    if let Some(host) = browser.host() {
+        let settings = cef::PdfPrintSettings {
+            size: std::mem::size_of::<cef::PdfPrintSettings>(),
+            print_background: 1,
+            prefer_css_page_size: 1,
+            ..Default::default()
+        };
+        let cef_path = CefString::from(full_path.as_str());
+        let mut cb = cef_app::OxynPdfPrintCallback::new(download_id, url, file_name, full_path);
+        host.print_to_pdf(Some(&cef_path), Some(&settings), Some(&mut cb));
+    }
+}
+
+const INTERNAL_SUGGESTIONS: &[(&str, &str)] = &[
+    ("Settings - Vela", "vela://settings"),
+    ("Bookmarks - Vela", "vela://bookmarks"),
+    ("History - Vela", "vela://history"),
+    ("Downloads - Vela", "vela://downloads"),
+    ("AI Agent - Vela", "vela://agent"),
+    ("Keyboard Shortcuts - Vela", "vela://shortcuts"),
+    ("About Vela", "vela://about"),
+];
+
+pub fn filter_url_suggestions(
+    query: &str,
+    max_items: usize,
+    open_tabs: &[(String, String)],
+    bookmarks: &[(String, String)],
+    history_rev: &[(String, String)],
+) -> Vec<(String, String)> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() || max_items == 0 {
         return Vec::new();
     }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if_match = |title: &str, url: &str| -> bool {
+        if (url.to_ascii_lowercase().contains(&q) || title.to_ascii_lowercase().contains(&q))
+            && seen.insert(url.to_string())
+        {
+            out.push((title.to_string(), url.to_string()));
+            if out.len() >= max_items {
+                return true;
+            }
+        }
+        false
+    };
+
+    for (title, url) in bookmarks {
+        if push_if_match(title, url) {
+            return out;
+        }
+    }
+    for (title, url) in open_tabs {
+        if !config::is_start_page_url(url) && push_if_match(title, url) {
+            return out;
+        }
+    }
+    for (title, url) in history_rev {
+        if push_if_match(title, url) {
+            return out;
+        }
+    }
+    for (title, url) in INTERNAL_SUGGESTIONS {
+        if push_if_match(title, url) {
+            return out;
+        }
+    }
+    out
+}
+
+/// Local-only bookmark + open-tab + history + internal URL suggestions (zero network calls).
+pub fn suggest_local_urls(query: &str, max_items: usize) -> Vec<(String, String)> {
     with_state(|s| {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        for b in &s.bookmarks.items {
-            if (b.url.to_ascii_lowercase().contains(&q)
-                || b.title.to_ascii_lowercase().contains(&q))
-                && seen.insert(b.url.clone())
-            {
-                out.push((b.title.clone(), b.url.clone()));
-                if out.len() >= max_items {
-                    return out;
-                }
-            }
+        let open_tabs: Vec<(String, String)> = s
+            .manager
+            .tabs()
+            .iter()
+            .map(|t| (t.title.clone(), t.url.clone()))
+            .collect();
+        let bookmarks: Vec<(String, String)> = s
+            .bookmarks
+            .items
+            .iter()
+            .map(|b| (b.title.clone(), b.url.clone()))
+            .collect();
+        let history_rev: Vec<(String, String)> = s
+            .history
+            .entries
+            .iter()
+            .rev()
+            .map(|h| (h.title.clone(), h.url.clone()))
+            .collect();
+        filter_url_suggestions(query, max_items, &open_tabs, &bookmarks, &history_rev)
+    })
+}
+
+pub fn filter_tab_search_entries(
+    query: &str,
+    open_entries: &[TabSearchEntry],
+    closed_entries: &[ClosedTabEntry],
+    max_closed: usize,
+) -> Vec<TabSearchEntry> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut out = Vec::new();
+    for entry in open_entries {
+        if let TabSearchEntry::Open { title, url, .. } = entry
+            && (q.is_empty()
+                || title.to_ascii_lowercase().contains(&q)
+                || url.to_ascii_lowercase().contains(&q))
+        {
+            out.push(entry.clone());
         }
-        for h in s.history.entries.iter().rev() {
-            if (h.url.to_ascii_lowercase().contains(&q)
-                || h.title.to_ascii_lowercase().contains(&q))
-                && seen.insert(h.url.clone())
-            {
-                out.push((h.title.clone(), h.url.clone()));
-                if out.len() >= max_items {
-                    return out;
-                }
-            }
+    }
+    let mut added_closed = 0;
+    for (rev_idx, c) in closed_entries.iter().rev().enumerate() {
+        if added_closed >= max_closed {
+            break;
         }
-        out
+        if q.is_empty()
+            || c.title.to_ascii_lowercase().contains(&q)
+            || c.url.to_ascii_lowercase().contains(&q)
+        {
+            out.push(TabSearchEntry::Closed {
+                closed_index: rev_idx,
+                title: c.title.clone(),
+                url: c.url.clone(),
+            });
+            added_closed += 1;
+        }
+    }
+    out
+}
+
+pub fn search_tabs_and_closed(query: &str) -> Vec<TabSearchEntry> {
+    with_state(|s| {
+        let active = s.manager.active_tab();
+        let open_entries: Vec<TabSearchEntry> = s
+            .manager
+            .tabs()
+            .iter()
+            .map(|t| TabSearchEntry::Open {
+                id: t.id,
+                title: t.title.clone(),
+                url: t.url.clone(),
+                is_active: active == Some(t.id),
+                pinned: t.pinned,
+                slept: t.sleep_state == TabSleepState::Slept,
+                is_ai: s.runtime.get(&t.id).is_some_and(|r| r.agent_controlled),
+            })
+            .collect();
+        filter_tab_search_entries(query, &open_entries, &s.closed_tabs, 5)
+    })
+}
+
+pub fn recently_closed_tabs(limit: usize) -> Vec<ClosedTabEntry> {
+    with_state(|s| s.closed_tabs.iter().rev().take(limit).cloned().collect())
+}
+
+pub fn reopen_closed_tab_at(most_recent_idx: usize) {
+    let entry = with_state_mut(|s| {
+        let len = s.closed_tabs.len();
+        if most_recent_idx >= len {
+            return None;
+        }
+        let pos = len - 1 - most_recent_idx;
+        Some(s.closed_tabs.remove(pos))
+    });
+    if let Some(e) = entry {
+        open_new_tab(Some(&e.url));
+    }
+}
+
+pub fn has_cached_favicon(url: &str) -> bool {
+    with_state(|s| s.favicon_cache.contains_key(url))
+}
+
+pub fn store_tab_favicon_bitmap(
+    tab_id: TabId,
+    url: String,
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+) {
+    let bmp = FaviconBitmap {
+        width,
+        height,
+        bgra: Arc::new(bgra),
+    };
+    with_state_mut(|s| {
+        if s.favicon_cache.len() >= 128
+            && !s.favicon_cache.contains_key(&url)
+            && let Some(first_key) = s.favicon_cache.keys().next().cloned()
+        {
+            s.favicon_cache.remove(&first_key);
+        }
+        s.favicon_cache.insert(url.clone(), bmp.clone());
+        if let Some(rt) = s.runtime.get_mut(&tab_id) {
+            rt.favicon_bitmap = Some(bmp);
+        }
+    });
+    window::invalidate_tab_button(tab_id);
+}
+
+pub fn favicon_bitmap_for_tab(tab_id: TabId) -> Option<FaviconBitmap> {
+    with_state(|s| {
+        if let Some(bmp) = s.runtime.get(&tab_id).and_then(|r| r.favicon_bitmap.clone()) {
+            return Some(bmp);
+        }
+        let fav_url = s.manager.get(tab_id)?.favicon_url.as_deref()?;
+        s.favicon_cache.get(fav_url).cloned()
     })
 }
 
 pub fn open_startup_tabs() {
-    let (urls, start_agent, restore_mode) = with_state(|s| {
-        (
-            s.config.start_urls.clone(),
-            s.config.agent_enabled,
-            s.config.session_restore,
-        )
-    });
+    let (urls, start_agent, restore_mode, unclean_exit, private_window, safe_mode) =
+        with_state(|s| {
+            (
+                s.config.start_urls.clone(),
+                s.config.agent_enabled,
+                s.config.session_restore,
+                s.unclean_exit_detected,
+                s.config.private_window,
+                s.config.safe_mode,
+            )
+        });
     let mut restored = false;
-    if urls.is_empty() && restore_mode != SessionRestoreMode::Off {
+    let mut show_banner = false;
+    if !private_window && !safe_mode {
         let session = SessionState::load(&config::session_path());
-        if !session.tabs.is_empty() {
-            let should_restore = match restore_mode {
-                SessionRestoreMode::On => true,
-                SessionRestoreMode::Ask => window::confirm_yes_no(
-                    "Restore Previous Session",
-                    &format!("Reopen {} tab(s) from your last session?", session.tabs.len()),
-                ),
-                SessionRestoreMode::Off => false,
-            };
-            if should_restore {
+        let restorable: Vec<SessionTab> = session
+            .tabs
+            .into_iter()
+            .filter(|st| is_restorable_url(&st.url))
+            .collect();
+        if !restorable.is_empty() {
+            if urls.is_empty() && restore_mode == SessionRestoreMode::On {
+                let last_idx = restorable.len() - 1;
                 let mut opened = 0;
-                for st in &session.tabs {
-                    // A tampered session file must not launch file://, data: or
-                    // javascript: URLs at startup.
-                    if !is_restorable_url(&st.url) {
-                        continue;
-                    }
-                    let tid = open_tab_internal(Some(&st.url), false);
-                    opened += 1;
-                    if st.pinned {
+                for (idx, st) in restorable.iter().enumerate() {
+                    if idx == last_idx {
+                        let tid = open_tab_internal(Some(&st.url), false);
+                        if st.pinned {
+                            with_state_mut(|s| {
+                                if let Some(t) = s.manager.get_mut(tid) {
+                                    t.pinned = true;
+                                }
+                            });
+                        }
+                    } else {
                         with_state_mut(|s| {
+                            let title = if st.title.trim().is_empty() {
+                                st.url.clone()
+                            } else {
+                                st.title.clone()
+                            };
+                            let tid = s.manager.open_tab(st.url.clone(), title, Instant::now());
                             if let Some(t) = s.manager.get_mut(tid) {
-                                t.pinned = true;
+                                t.pinned = st.pinned;
                             }
+                            s.runtime.insert(tid, TabRuntime::default());
+                            s.manager.mark_slept(tid, 0);
                         });
                     }
+                    opened += 1;
                 }
+                window::sync_tab_bar();
                 restored = opened > 0;
+            } else if unclean_exit || (urls.is_empty() && restore_mode == SessionRestoreMode::Ask) {
+                with_state_mut(|s| {
+                    s.pending_restore_tabs = restorable;
+                });
+                show_banner = true;
             }
         }
     }
@@ -600,7 +1197,7 @@ pub fn open_startup_tabs() {
                 !s.config.first_run_completed && !s.config.private_window && !s.config.safe_mode
             });
             if show_welcome {
-                open_new_tab(Some("oxyn://welcome"));
+                open_new_tab(Some("vela://welcome"));
             } else {
                 open_new_tab(None);
             }
@@ -609,6 +1206,9 @@ pub fn open_startup_tabs() {
                 open_new_tab(Some(&url));
             }
         }
+    }
+    if show_banner {
+        window::sync_recovery_banner();
     }
     if start_agent {
         start_agent_server();
@@ -620,26 +1220,35 @@ pub fn open_new_tab(url: Option<&str>) {
 }
 
 pub fn complete_first_run(search_template: Option<&str>, locale: Option<&str>) {
-    let persisted = with_state_mut(|s| {
-        s.config.first_run_completed = true;
-        if let Some(tmpl) = search_template {
-            let trimmed = tmpl.trim();
-            if trimmed.starts_with("https://") && trimmed.contains("{query}") {
-                s.config.search_engine_template = trimmed.to_string();
+    let search_owned = search_template.map(ToOwned::to_owned);
+    let locale_owned = locale.map(ToOwned::to_owned);
+    dispatch_to_ui(move || {
+        let persisted = with_state_mut(|s| {
+            s.config.first_run_completed = true;
+            if let Some(tmpl) = search_owned.as_deref() {
+                let trimmed = tmpl.trim();
+                if trimmed.starts_with("https://") && trimmed.contains("{query}") {
+                    s.config.search_engine_template = trimmed.to_string();
+                }
             }
+            if let Some(loc) = locale_owned.as_deref() {
+                s.config.locale = crate::i18n::Locale::parse(loc).as_str().to_string();
+            }
+            if s.config.private_window || s.config.safe_mode {
+                None
+            } else {
+                Some(s.config.to_persisted())
+            }
+        });
+        if let Some(p) = persisted {
+            config::save_persisted_config(&config::config_file_path(), &p);
         }
-        if let Some(loc) = locale {
-            s.config.locale = crate::i18n::Locale::parse(loc).as_str().to_string();
-        }
-        if s.config.private_window || s.config.safe_mode {
-            None
-        } else {
-            Some(s.config.to_persisted())
-        }
+        sync_shared_ui_snapshot();
+        window::refresh_theme_ui();
+        window::sync_tab_bar();
+        window::relayout();
+        window::sync_address_bar(true);
     });
-    if let Some(p) = persisted {
-        config::save_persisted_config(&config::config_file_path(), &p);
-    }
 }
 
 fn open_tab_internal(url: Option<&str>, agent_controlled: bool) -> TabId {
@@ -745,6 +1354,8 @@ pub fn switch_to_tab(tab_id: TabId) {
         return;
     }
 
+    window::set_content_fullscreen(false);
+
     if let Some(h) = hide_hwnd
         && !h.is_null()
     {
@@ -766,25 +1377,30 @@ pub fn switch_to_tab(tab_id: TabId) {
 }
 
 pub fn close_tab(tab_id: TabId) {
-    let (browser, closed_url) = with_state_mut(|s| {
+    let (browser, closed_entry) = with_state_mut(|s| {
         let is_ai = s.runtime.get(&tab_id).is_some_and(|r| r.agent_controlled);
-        let url = if !is_ai {
-            s.manager
-                .get(tab_id)
-                .map(|t| t.url.clone())
-                .filter(|u| !u.is_empty() && !config::is_start_page_url(u))
+        let entry = if !is_ai {
+            s.manager.get(tab_id).and_then(|t| {
+                if !t.url.is_empty() && !config::is_start_page_url(&t.url) {
+                    Some(ClosedTabEntry {
+                        title: t.title.clone(),
+                        url: t.url.clone(),
+                    })
+                } else {
+                    None
+                }
+            })
         } else {
             None
         };
-        // An explicit close wins over crash recovery: do not rebuild the tab.
         if let Some(rt) = s.runtime.get_mut(&tab_id) {
             rt.crash_recreate_url = None;
         }
-        (s.runtime.get(&tab_id).and_then(|r| r.browser.clone()), url)
+        (s.runtime.get(&tab_id).and_then(|r| r.browser.clone()), entry)
     });
-    if let Some(u) = closed_url {
+    if let Some(e) = closed_entry {
         with_state_mut(|s| {
-            s.closed_tabs.push(u);
+            s.closed_tabs.push(e);
             if s.closed_tabs.len() > 25 {
                 s.closed_tabs.remove(0);
             }
@@ -859,7 +1475,7 @@ pub fn start_agent_server() {
             window::sync_nav_buttons();
         }
         Err(err) => {
-            window::show_info_dialog("Oxyn Agent Error", &err);
+            window::show_info_dialog("Vela Agent Error", &err);
         }
     }
 }
@@ -969,7 +1585,7 @@ pub fn show_audit_log_dialog() {
             lines.join("\n")
         )
     };
-    window::show_info_dialog("Oxyn Agent Audit Log", &body);
+    window::show_info_dialog("Vela Agent Audit Log", &body);
 }
 
 pub fn is_agent_running() -> bool {
@@ -1184,6 +1800,7 @@ pub fn store_snapshot_elements(tab_id: TabId, elements: Vec<ElementRef>) {
             }
         }
     });
+    window::invalidate_chrome();
 }
 
 pub fn resolve_snapshot_element(
@@ -1227,7 +1844,11 @@ pub fn record_agent_audit(
     decision: &str,
     allowed: bool,
 ) {
-    let logger = with_state(|s| s.agent_handle.as_ref().map(|h| h.audit_logger()));
+    let logger = with_state_mut(|s| {
+        s.last_agent_activity = Some(Instant::now());
+        s.agent_handle.as_ref().map(|h| h.audit_logger())
+    });
+    window::invalidate_chrome();
     let id_num = tab_id.map(|t| t.0);
     if let Some(log) = logger {
         log.record(tool, id_num, domain, decision, allowed);
@@ -1349,6 +1970,7 @@ pub fn reload_active() {
 
 pub fn attach_browser(tab_id: TabId, browser: Browser, child_hwnd: HWND) {
     let reg = cdp::attach_observer(tab_id, &browser);
+    apply_emulated_color_scheme_to_browser(&browser);
     let (is_active, parent_hwnd) = with_state_mut(|s| {
         let rt = s.runtime.entry(tab_id).or_default();
         rt.browser = Some(browser);
@@ -1387,6 +2009,9 @@ pub fn update_tab_address(tab_id: TabId, url: String) {
         window::sync_address_bar(false);
         window::sync_nav_buttons();
     }
+    if with_state(|s| s.pending_restore_tabs.is_empty()) {
+        save_session();
+    }
 }
 
 pub fn update_tab_title(tab_id: TabId, title: String) {
@@ -1403,9 +2028,19 @@ pub fn update_tab_title(tab_id: TabId, title: String) {
 }
 
 pub fn update_tab_favicon(tab_id: TabId, favicon: Option<String>) {
-    with_state_mut(|s| {
-        s.manager.set_favicon(tab_id, favicon);
+    let cached = with_state_mut(|s| {
+        s.manager.set_favicon(tab_id, favicon.clone());
+        let bmp = favicon
+            .as_deref()
+            .and_then(|u| s.favicon_cache.get(u).cloned());
+        if let Some(rt) = s.runtime.get_mut(&tab_id) {
+            rt.favicon_bitmap = bmp.clone();
+        }
+        bmp.is_some()
     });
+    if cached {
+        window::invalidate_tab_button(tab_id);
+    }
 }
 
 pub fn update_tab_loading(tab_id: TabId, is_loading: bool, can_go_back: bool, can_go_forward: bool) {
@@ -1697,12 +2332,12 @@ fn recreate_crashed_tab_now(tab_id: TabId) {
 }
 
 pub fn is_crash_page_url(url: &str) -> bool {
-    url.trim_start().to_ascii_lowercase().starts_with("oxyn://crash")
+    url.trim_start().to_ascii_lowercase().starts_with("vela://crash")
 }
 
 fn crash_page_url(original: &str, reason: &str) -> String {
     format!(
-        "oxyn://crash?url={}&reason={}",
+        "vela://crash?url={}&reason={}",
         pct_encode(original),
         pct_encode(reason)
     )
@@ -1859,6 +2494,10 @@ pub fn remove_tab_record(tab_id: TabId) {
         && !h.is_null()
     {
         window::resize_and_show_child(main_hwnd, h);
+    }
+    window::set_content_fullscreen(false);
+    if with_state(|s| s.pending_restore_tabs.is_empty()) {
+        save_session();
     }
     window::sync_chrome_ui();
 }
@@ -2162,9 +2801,9 @@ fn shell_open_path(target: &str) {
 }
 
 pub fn reopen_closed_tab() {
-    let url = with_state_mut(|s| s.closed_tabs.pop());
-    if let Some(u) = url {
-        open_new_tab(Some(&u));
+    let entry = with_state_mut(|s| s.closed_tabs.pop());
+    if let Some(e) = entry {
+        open_new_tab(Some(&e.url));
     }
 }
 
@@ -2293,13 +2932,100 @@ pub fn permissions_snapshot() -> PermissionStore {
     with_state(|s| s.permissions.clone())
 }
 
+pub fn clear_all_permissions() {
+    with_state_mut(|s| {
+        if !s.permissions.entries.is_empty() {
+            s.permissions.entries.clear();
+            let _ = s.permissions.save(&config::permissions_path());
+        }
+    });
+}
+
+pub fn set_tab_load_progress(id: TabId, progress: f32) {
+    let clamped = progress.clamp(0.0, 1.0);
+    with_state_mut(|s| {
+        if let Some(rt) = s.runtime.get_mut(&id) {
+            rt.load_progress = if clamped >= 0.99 { 0.0 } else { clamped };
+        }
+    });
+    window::invalidate_chrome();
+}
+
+pub fn active_tab_load_progress() -> f32 {
+    with_state(|s| {
+        s.manager
+            .active_tab()
+            .and_then(|id| s.runtime.get(&id))
+            .map(|rt| rt.load_progress)
+            .unwrap_or(0.0)
+    })
+}
+
+pub fn is_tab_muted(id: TabId) -> bool {
+    with_state(|s| s.manager.get(id).is_some_and(|t| t.muted))
+}
+
+pub fn is_tab_audio_playing(id: TabId) -> bool {
+    with_state(|s| s.manager.get(id).is_some_and(|t| t.is_audible))
+}
+
+pub fn is_agent_recently_active() -> bool {
+    with_state(|s| {
+        s.agent_handle.is_some()
+            && s.last_agent_activity
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(6))
+    })
+}
+
+pub fn tick_agent_idle_timeout() {
+    let Ok(raw) = std::env::var("VELA_AGENT_IDLE_SECS") else {
+        return;
+    };
+    let Ok(secs) = raw.trim().parse::<u64>() else {
+        return;
+    };
+    if secs == 0 {
+        return;
+    }
+    let should_stop = with_state(|s| {
+        s.agent_handle.is_some()
+            && s.last_agent_activity
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(secs))
+    });
+    if should_stop {
+        kill_agent_server();
+    }
+}
+
+pub fn toggle_mute_active() {
+    if let Some(id) = with_state(|s| s.manager.active_tab()) {
+        toggle_mute_tab(id);
+    }
+}
+
+pub fn active_download_toast() -> Option<(String, Option<u8>)> {
+    with_state(|s| {
+        s.downloads
+            .iter()
+            .find(|d| d.status == DownloadStatus::InProgress)
+            .map(|d| {
+                let pct = if d.total_bytes > 0 {
+                    Some(((d.received_bytes.max(0) * 100) / d.total_bytes).min(100) as u8)
+                } else {
+                    None
+                };
+                (d.file_name.clone(), pct)
+            })
+    })
+}
+
 pub fn is_restorable_url(url: &str) -> bool {
     let u = url.trim();
     if u.is_empty() {
         return false;
     }
     // Only http(s) URLs from a saved session may be reopened at startup.
-    // This rejects file://, data:, javascript:, and any oxyn:// internal pages
+    // This rejects file://, data:, javascript:, and any vela:// internal pages
     // that could trigger state changes.
     u.starts_with("http://") || u.starts_with("https://")
 }
@@ -2358,6 +3084,104 @@ pub fn spawn_private_window() {
     }
 }
 
+pub fn notify_update_check_done() {
+    dispatch_to_ui(|| {
+        window::sync_update_banner();
+    });
+}
+
+pub fn trigger_startup_update_check() {
+    let should = with_state(|s| {
+        !s.config.private_window && !s.config.safe_mode && s.config.auto_update_notify
+    });
+    if should {
+        crate::update::start_background_check_if_idle();
+    }
+}
+
+pub fn pending_update_notification() -> Option<crate::update::UpdateInfo> {
+    let info = crate::update::available_update()?;
+    let show = with_state(|s| {
+        !s.config.private_window
+            && !s.config.safe_mode
+            && s.config.auto_update_notify
+            && s.config.dismissed_update_version != info.latest_version
+    });
+    if show { Some(info) } else { None }
+}
+
+pub fn open_update_release_page() {
+    let target = pending_update_notification()
+        .and_then(|info| {
+            let url = info
+                .windows_asset_url
+                .filter(|u| u.starts_with("https://"))
+                .unwrap_or(info.release_url);
+            if url.starts_with("https://") {
+                Some(url)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "vela://about".to_string());
+    open_new_tab(Some(&target));
+}
+
+pub fn dismiss_update_notification() {
+    let Some(info) = crate::update::available_update() else {
+        return;
+    };
+    with_state_mut(|s| {
+        s.config.dismissed_update_version = info.latest_version;
+        save_config_if_allowed(&s.config);
+    });
+    sync_shared_ui_snapshot();
+    window::sync_update_banner();
+}
+
+pub fn chrome_profiles_snapshot() -> Vec<oxyn_core::chrome_import::ChromeProfileInfo> {
+    oxyn_core::chrome_import::discover_chrome_profiles()
+}
+
+pub fn import_from_chrome_profile(
+    profile_id: &str,
+    import_bookmarks: bool,
+    open_google_signin: bool,
+) -> Result<usize, String> {
+    if !oxyn_core::chrome_import::is_safe_profile_id(profile_id) {
+        return Err("invalid Chrome profile".to_string());
+    }
+    let Some(chrome_root) = oxyn_core::chrome_import::default_chrome_user_data_dir() else {
+        return Err("Google Chrome profile directory not found".to_string());
+    };
+    let mut added = 0usize;
+    if import_bookmarks {
+        let mut tmp = oxyn_core::bookmarks::BookmarksStore::default();
+        let _ = oxyn_core::chrome_import::import_chrome_bookmarks(&chrome_root, profile_id, &mut tmp)?;
+        let to_add: Vec<(String, String, String)> = tmp
+            .items
+            .into_iter()
+            .map(|b| (b.url, b.title, b.folder))
+            .collect();
+        let count = to_add.len();
+        dispatch_to_ui_wait(move || {
+            with_state_mut(|s| {
+                if !s.config.private_window {
+                    for (u, t, f) in to_add {
+                        let _ = s.bookmarks.add_with_folder(&u, &t, &f);
+                    }
+                    let _ = s.bookmarks.save(&config::bookmarks_path());
+                }
+            });
+        });
+        added = count;
+    }
+    if open_google_signin {
+        open_new_tab(Some("https://accounts.google.com"));
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2367,11 +3191,11 @@ mod tests {
         let original = "https://example.com/a?b=1&c='quoted'#frag";
         let url = crash_page_url(original, "Renderer process crashed");
         assert!(is_crash_page_url(&url));
-        assert!(url.starts_with("oxyn://crash?url=https%3A%2F%2Fexample.com"));
+        assert!(url.starts_with("vela://crash?url=https%3A%2F%2Fexample.com"));
         // No raw quotes/newlines can break out of the query parameter.
         assert!(!url.contains('\''));
         assert!(!url.contains('\n'));
-        assert!(!is_crash_page_url("https://example.com/oxyn://crash"));
+        assert!(!is_crash_page_url("https://example.com/vela://crash"));
     }
 
     #[test]
@@ -2399,7 +3223,56 @@ mod tests {
         assert!(!is_restorable_url("file:///C:/Windows"));
         assert!(!is_restorable_url("javascript:alert(1)"));
         assert!(!is_restorable_url("data:text/html,hi"));
-        assert!(!is_restorable_url("oxyn://settings"));
+        assert!(!is_restorable_url("vela://settings"));
         assert!(!is_restorable_url(""));
+    }
+
+    #[test]
+    fn filter_url_suggestions_prioritizes_and_deduplicates() {
+        let bookmarks = vec![("Rust Lang".to_string(), "https://rust-lang.org".to_string())];
+        let open_tabs = vec![
+            ("Rust Lang".to_string(), "https://rust-lang.org".to_string()),
+            ("Crates".to_string(), "https://crates.io".to_string()),
+        ];
+        let history = vec![("Rust Docs".to_string(), "https://doc.rust-lang.org".to_string())];
+        let res = filter_url_suggestions("rust", 5, &open_tabs, &bookmarks, &history);
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].1, "https://rust-lang.org");
+        assert_eq!(res[1].1, "https://doc.rust-lang.org");
+
+        let internal = filter_url_suggestions("settings", 5, &[], &[], &[]);
+        assert!(internal.iter().any(|(_, u)| u == "vela://settings"));
+    }
+
+    #[test]
+    fn filter_tab_search_matches_open_and_closed() {
+        let open = vec![
+            TabSearchEntry::Open {
+                id: TabId(1),
+                title: "GitHub".to_string(),
+                url: "https://github.com".to_string(),
+                is_active: true,
+                pinned: false,
+                slept: false,
+                is_ai: false,
+            },
+            TabSearchEntry::Open {
+                id: TabId(2),
+                title: "Rust".to_string(),
+                url: "https://rust-lang.org".to_string(),
+                is_active: false,
+                pinned: true,
+                slept: false,
+                is_ai: false,
+            },
+        ];
+        let closed = vec![ClosedTabEntry {
+            title: "Rust Book".to_string(),
+            url: "https://doc.rust-lang.org/book/".to_string(),
+        }];
+        let res = filter_tab_search_entries("rust", &open, &closed, 5);
+        assert_eq!(res.len(), 2);
+        assert!(matches!(res[0], TabSearchEntry::Open { id: TabId(2), .. }));
+        assert!(matches!(res[1], TabSearchEntry::Closed { closed_index: 0, .. }));
     }
 }

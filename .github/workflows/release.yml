@@ -35,8 +35,26 @@ jobs:
           "CEF_PATH=$cefDir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "$cefDir" | Out-File -FilePath $env:GITHUB_PATH -Append
 
+      - name: Setup Node.js and build UI
+        uses: actions/setup-node@39370e3970a677839d5b00a802d9492f396f7529 # v4.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build Svelte UI
+        shell: pwsh
+        run: |
+          Push-Location ui
+          npm ci
+          npm run build
+          Pop-Location
+
       - name: Build sandboxed release bundle and stdio bridge
         shell: pwsh
+        env:
+          VELA_UPDATE_REPO: ${{ github.repository }}
+          OXYN_UPDATE_REPO: ${{ github.repository }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bundle-release.ps1
           cargo build --release -p oxyn-mcp-stdio
@@ -48,9 +66,9 @@ jobs:
           $ver = "${{ github.ref_name }}".TrimStart('v')
           $dist = "target\dist"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          $zipPath = "$dist\Oxyn-$ver-win64-portable.zip"
+          $zipPath = "$dist\Vela-$ver-win64-portable.zip"
           Compress-Archive -Path "target\release\bundle\*" -DestinationPath $zipPath -Force
-          iscc "/DOxynVersion=$ver" "installer\oxyn.iss"
+          iscc "/DVelaVersion=$ver" "installer\oxyn.iss"
           Get-FileHash "$dist\*" -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
           } | Out-File -FilePath "$dist\SHA256SUMS.txt" -Encoding ascii

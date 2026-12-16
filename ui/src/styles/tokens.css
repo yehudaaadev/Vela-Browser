@@ -1,0 +1,204 @@
+:root {
+  --ox-bg-canvas: #f5f6fa;
+  --ox-bg-surface: #ffffff;
+  --ox-bg-subtle: #ebedf2;
+  --ox-bg-hover: #e3e6ee;
+  --ox-bg-pressed: #d9dde7;
+  --ox-border-subtle: #e2e5ec;
+  --ox-border-strong: #cbd0db;
+  --ox-text-primary: #181b24;
+  --ox-text-secondary: #5a6172;
+  --ox-text-muted: #848b9c;
+  --ox-accent: #3b6cf5;
+  --ox-accent-subtle: #ecf1fe;
+  --ox-on-accent: #ffffff;
+  --ox-success: #16a34a;
+  --ox-warning: #ca8a04;
+  --ox-danger: #dc2626;
+  --ox-agent-tint: #ebf5f3;
+  --ox-agent-accent: #148072;
+  --ox-shadow-sm: 0 1px 3px rgba(24, 27, 36, 0.05);
+  --ox-shadow-md: 0 8px 28px rgba(24, 27, 36, 0.08);
+  --ox-space-1: 4px;
+  --ox-space-2: 8px;
+  --ox-space-3: 12px;
+  --ox-space-4: 16px;
+  --ox-space-6: 24px;
+  --ox-space-8: 32px;
+  --ox-radius-sm: 4px;
+  --ox-radius-md: 6px;
+  --ox-radius-lg: 10px;
+  --ox-radius-pill: 999px;
+  --ox-motion-fast: 90ms;
+  --ox-motion-std: 130ms;
+  --ox-font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --ox-font-mono: 'Cascadia Mono', 'Consolas', monospace;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --ox-bg-canvas: #181a20;
+  --ox-bg-surface: #20232b;
+  --ox-bg-subtle: #272b35;
+  --ox-bg-hover: #2e333f;
+  --ox-bg-pressed: #373d4b;
+  --ox-border-subtle: #2c303b;
+  --ox-border-strong: #3e4452;
+  --ox-text-primary: #e5e7ef;
+  --ox-text-secondary: #9aa1b2;
+  --ox-text-muted: #737a8c;
+  --ox-accent: #7ca3ff;
+  --ox-accent-subtle: #1e2942;
+  --ox-on-accent: #0f1420;
+  --ox-success: #4ade80;
+  --ox-warning: #facc15;
+  --ox-danger: #f87171;
+  --ox-agent-tint: #1a2c2e;
+  --ox-agent-accent: #5ec2b6;
+  --ox-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --ox-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.36);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--ox-font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0;
+  padding: 0;
+  background: var(--ox-bg-canvas);
+  color: var(--ox-text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ox-border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ox-text-muted);
+}
+
+h1 {
+  margin: 0 0 var(--ox-space-3);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  margin: var(--ox-space-6) 0 var(--ox-space-2);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+p {
+  margin: var(--ox-space-2) 0;
+  color: var(--ox-text-secondary);
+}
+
+code {
+  font-family: var(--ox-font-mono);
+  font-size: 12px;
+  background: var(--ox-bg-subtle);
+  padding: 2px 6px;
+  border-radius: var(--ox-radius-sm);
+  color: var(--ox-text-primary);
+}
+
+a {
+  color: var(--ox-accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+select,
+input[type='text'],
+input[type='search'] {
+  font-family: inherit;
+  font-size: 13px;
+  background: var(--ox-bg-subtle);
+  color: var(--ox-text-primary);
+  border: 1px solid var(--ox-border-strong);
+  border-radius: var(--ox-radius-md);
+  padding: 7px 12px;
+  transition:
+    background var(--ox-motion-fast) ease,
+    border-color var(--ox-motion-fast) ease;
+}
+
+button {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+button:hover {
+  background: var(--ox-bg-hover);
+}
+
+button:active {
+  background: var(--ox-bg-pressed);
+}
+
+button.primary {
+  background: var(--ox-accent);
+  color: var(--ox-on-accent);
+  border-color: var(--ox-accent);
+}
+
+button.danger {
+  background: var(--ox-danger);
+  color: var(--ox-on-accent);
+  border-color: var(--ox-danger);
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--ox-accent);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--ox-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  button,
+  input {
+    border: 1px solid CanvasText;
+  }
+}

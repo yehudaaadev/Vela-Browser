@@ -5,9 +5,10 @@ Captures Light and Dark screenshots of the live Oxyn window into docs/screenshot
 param(
     [Parameter(Mandatory = $true)]
     [string]$Name,
-    [string]$Url = "oxyn://newtab",
-    [string]$Binary = "target\release\bundle\oxyn-app.exe",
+    [string]$Url = "vela://newtab",
+    [string]$Binary = "target\release\bundle\vela.exe",
     [int]$WaitSeconds = 3,
+    [string]$OutSubdir = "stage6",
     [switch]$EnableAgent
 )
 
@@ -43,7 +44,7 @@ if (-not (Test-Path $exe)) {
     throw "Binary not found: $exe"
 }
 
-$outDir = Join-Path $repoRoot "docs\screenshots\stage6"
+$outDir = Join-Path $repoRoot "docs\screenshots\$OutSubdir"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 foreach ($theme in @("light", "dark")) {

@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $profileDir = if ($Release) { "release" } else { "debug" }
-$exePath = Join-Path $repoRoot "target\$profileDir\bundle\oxyn-app.exe"
+$exePath = Join-Path $repoRoot "target\$profileDir\bundle\vela.exe"
 
 if (-not $SkipBundle -or -not (Test-Path $exePath)) {
     Write-Host "Bundling oxyn-app ($profileDir, Windows CEF sandbox enabled)..."

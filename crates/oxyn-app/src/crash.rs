@@ -1,6 +1,6 @@
 //! Local-only crash reporting.
 //!
-//! Writes minimal, human-readable reports to `%LOCALAPPDATA%\Oxyn\crashes\`.
+//! Writes minimal, human-readable reports to `%LOCALAPPDATA%\Vela\crashes\`.
 //! Nothing is ever uploaded automatically and no browsing history is included.
 //! A user can attach a report to a GitHub issue manually (see docs/crash-reports.md).
 
@@ -25,6 +25,12 @@ pub fn crashes_dir() -> PathBuf {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(val) = env::var("OXYN_USER_DATA_DIR") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("crashes");
         }
     }
     crate::config::oxyn_data_root().join("crashes")
@@ -107,9 +113,9 @@ fn write_report(kind: &str, url: &str, details: &str) -> io::Result<PathBuf> {
 fn format_report(kind: &str, url: &str, details: &str, stamp: &str) -> String {
     let sandbox = crate::tabs::is_sandbox_active();
     format!(
-        "Oxyn local crash report\n\
+        "Vela local crash report\n\
          =======================\n\
-         This file is stored on this PC only. Oxyn never uploads it.\n\
+         This file is stored on this PC only. Vela never uploads it.\n\
          To report the problem, open a GitHub issue and attach this file manually.\n\n\
          kind={kind}\n\
          recorded_utc={stamp}\n\
@@ -202,10 +208,15 @@ fn prune_old_reports(dir: &Path, keep: usize) {
 
 /// Called once at startup. Any session marker left by a process that is no longer
 /// running means the previous session ended without a clean shutdown.
-pub fn begin_session() {
-    let dir = crashes_dir();
-    let _ = fs::create_dir_all(&dir);
-    if let Ok(entries) = fs::read_dir(&dir) {
+/// Returns `true` when at least one unclean shutdown marker was detected.
+pub fn begin_session() -> bool {
+    begin_session_in(&crashes_dir())
+}
+
+fn begin_session_in(dir: &Path) -> bool {
+    let _ = fs::create_dir_all(dir);
+    let mut detected_unclean = false;
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !name.starts_with(SESSION_MARKER_PREFIX) || !name.ends_with(".marker") {
@@ -226,12 +237,13 @@ pub fn begin_session() {
             if process_is_running(pid) {
                 continue;
             }
+            detected_unclean = true;
             let marker = fs::read_to_string(entry.path()).unwrap_or_default();
             let _ = write_report(
                 "unclean_shutdown",
                 "",
                 &format!(
-                    "A previous Oxyn process (pid {pid}) did not shut down cleanly.\n\
+                    "A previous Vela process (pid {pid}) did not shut down cleanly.\n\
                      marker={}\n\
                      possible_causes=hard crash, kill, power loss, or debugger stop\n\
                      note=no dump exists for hard libcef/browser-process aborts in this build",
@@ -253,10 +265,15 @@ pub fn begin_session() {
         &marker,
         format!("pid={}\nstarted_unix={started}\n", std::process::id()).as_bytes(),
     );
+    detected_unclean
 }
 
 pub fn end_session() {
-    let marker = crashes_dir().join(format!(
+    end_session_in(&crashes_dir());
+}
+
+fn end_session_in(dir: &Path) {
+    let marker = dir.join(format!(
         "{SESSION_MARKER_PREFIX}{}.marker",
         std::process::id()
     ));
@@ -324,6 +341,23 @@ mod tests {
         unsafe {
             env::remove_var("OXYN_CRASH_DIR");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn begin_session_detects_stale_unclean_marker() {
+        let dir = std::env::temp_dir().join(format!("oxyn-unclean-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!begin_session_in(&dir));
+        end_session_in(&dir);
+
+        let fake_marker = dir.join("session-99999999.marker");
+        fs::write(&fake_marker, "pid=99999999\nstarted_unix=1\n").unwrap();
+        assert!(begin_session_in(&dir));
+        assert!(!fake_marker.exists());
+        end_session_in(&dir);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

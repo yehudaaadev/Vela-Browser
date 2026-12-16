@@ -20,27 +20,37 @@ async fn main() {
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
     let mut session_id: Option<String> = None;
+    let mut launched_oxyn = false;
 
     while let Ok(Some(line)) = lines.next_line().await {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(token) = fs::read_to_string(&token_path) else {
-            let err = json_rpc_error(trimmed, -32001, "Oxyn agent session token file not found. Start the AI agent in Oxyn first.");
+        let mut token = read_non_empty_token(&token_path);
+        if token.is_none() && !launched_oxyn {
+            launched_oxyn = try_launch_oxyn_browser();
+            if launched_oxyn {
+                token = wait_for_token(&token_path, std::time::Duration::from_secs(10)).await;
+            }
+        }
+        let Some(token) = token else {
+            let err = json_rpc_error(trimmed, -32001, "Oxyn agent session token file not found. Start Oxyn Browser first.");
             let _ = stdout.write_all(format!("{err}\n").as_bytes()).await;
             let _ = stdout.flush().await;
             continue;
         };
-        let token = token.trim();
-        if token.is_empty() {
-            let err = json_rpc_error(trimmed, -32001, "Oxyn agent session token file is empty.");
-            let _ = stdout.write_all(format!("{err}\n").as_bytes()).await;
-            let _ = stdout.flush().await;
-            continue;
-        }
 
-        match post_mcp_http(port, token, session_id.as_deref(), trimmed).await {
+        let mut resp = post_mcp_http(port, &token, session_id.as_deref(), trimmed).await;
+        if resp.is_err() && !launched_oxyn {
+            launched_oxyn = try_launch_oxyn_browser();
+            if launched_oxyn
+                && let Some(fresh) = wait_for_token(&token_path, std::time::Duration::from_secs(10)).await
+            {
+                resp = post_mcp_http(port, &fresh, session_id.as_deref(), trimmed).await;
+            }
+        }
+        match resp {
             Ok((new_sid, payloads)) => {
                 if let Some(sid) = new_sid {
                     session_id = Some(sid);
@@ -57,6 +67,44 @@ async fn main() {
             }
         }
     }
+}
+
+fn read_non_empty_token(path: &PathBuf) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+async fn wait_for_token(path: &PathBuf, timeout: std::time::Duration) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if let Some(tok) = read_non_empty_token(path) {
+            return Some(tok);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    None
+}
+
+fn try_launch_oxyn_browser() -> bool {
+    let Ok(self_exe) = env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = self_exe.parent() else {
+        return false;
+    };
+    let oxyn_exe = dir.join("vela.exe");
+    if !oxyn_exe.is_file() {
+        return false;
+    }
+    std::process::Command::new(oxyn_exe)
+        .arg("--enable-agent")
+        .spawn()
+        .is_ok()
 }
 
 fn resolve_token_path() -> PathBuf {

@@ -1,8 +1,8 @@
 //! Manual update checker (Stage 5 item 14, Part 3.1).
 //!
-//! Oxyn never checks for updates silently. The only network call this module makes is a
+//! Vela never checks for updates silently. The only network call this module makes is a
 //! single GitHub Releases API GET, triggered exclusively when the user clicks
-//! "Check for updates" on `oxyn://about`. It reports the latest release; it never
+//! "Check for updates" on `vela://about`. It reports the latest release; it never
 //! downloads, verifies, or installs anything.
 //!
 //! **Disabled by default:** the checker is active only when the `UPDATE_REPO`
@@ -67,10 +67,19 @@ fn shared() -> &'static Shared {
     SHARED.get_or_init(Shared::default)
 }
 
-/// The release channel `owner/name`. Unset -> the checker is off.
+/// The release channel `owner/name`. Checks `VELA_UPDATE_REPO`, then `UPDATE_REPO`,
+/// then compile-time `VELA_UPDATE_REPO` / `OXYN_UPDATE_REPO`. Unset -> the checker is off.
 pub fn configured_repo() -> Option<String> {
-    let raw = std::env::var("UPDATE_REPO").ok()?;
-    sanitize_repo(&raw)
+    for key in ["VELA_UPDATE_REPO", "UPDATE_REPO"] {
+        if let Ok(raw) = std::env::var(key)
+            && let Some(clean) = sanitize_repo(&raw)
+        {
+            return Some(clean);
+        }
+    }
+    option_env!("VELA_UPDATE_REPO")
+        .or(option_env!("OXYN_UPDATE_REPO"))
+        .and_then(sanitize_repo)
 }
 
 /// Accepts exactly `owner/name` with URL-safe segments; rejects anything that could
@@ -127,11 +136,37 @@ pub fn start_check() -> bool {
     std::thread::spawn(move || {
         let res = fetch_latest_release(&repo);
         *lock_state() = Some(CheckOutcome::Done(res));
+        crate::tabs::notify_update_check_done();
     });
     true
 }
 
-/// JSON status for `oxyn://api/update/status`:
+/// Starts a background update check once per session if not already checked.
+pub fn start_background_check_if_idle() -> bool {
+    let should_start = {
+        let st = lock_state();
+        st.is_none()
+    };
+    if should_start {
+        start_check()
+    } else {
+        false
+    }
+}
+
+/// Returns the latest release metadata if a newer version than `CURRENT_VERSION`
+/// was found by the last completed check.
+pub fn available_update() -> Option<UpdateInfo> {
+    let st = lock_state();
+    match st.as_ref() {
+        Some(CheckOutcome::Done(Ok(info))) if is_newer(CURRENT_VERSION, &info.latest_version) => {
+            Some(info.clone())
+        }
+        _ => None,
+    }
+}
+
+/// JSON status for `vela://api/update/status`:
 /// disabled / checking / done-with-info-or-error.
 pub fn status() -> Value {
     let Some(repo) = configured_repo() else {
@@ -733,5 +768,29 @@ mod tests {
         // Unsigned temp file must fail Authenticode verification.
         assert!(verify_downloaded_artifact(&tmp, size, &sha, true).is_err());
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn available_update_reports_only_newer_versions() {
+        *lock_state() = None;
+        assert!(available_update().is_none());
+
+        *lock_state() = Some(CheckOutcome::Done(Ok(UpdateInfo {
+            latest_version: format!("v{CURRENT_VERSION}"),
+            release_url: "https://example.com/rel".to_string(),
+            windows_asset_url: None,
+            published_at: None,
+        })));
+        assert!(available_update().is_none());
+
+        *lock_state() = Some(CheckOutcome::Done(Ok(UpdateInfo {
+            latest_version: "v99.0.0".to_string(),
+            release_url: "https://example.com/rel99".to_string(),
+            windows_asset_url: Some("https://example.com/oxyn-99.0.0.msi".to_string()),
+            published_at: None,
+        })));
+        let info = available_update().expect("99.0.0 should be detected as newer");
+        assert_eq!(info.latest_version, "v99.0.0");
+        *lock_state() = None;
     }
 }

@@ -1,16 +1,16 @@
 param(
     [int]$DurationSeconds = 12,
-    [string]$Url = "oxyn://newtab"
+    [string]$Url = "vela://newtab"
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repoRoot "target\release\bundle\oxyn-app.exe"
+$exe = Join-Path $repoRoot "target\release\bundle\vela.exe"
 if (-not (Test-Path $exe)) {
-    $exe = Join-Path $repoRoot "target\debug\bundle\oxyn-app.exe"
+    $exe = Join-Path $repoRoot "target\debug\bundle\vela.exe"
 }
 if (-not (Test-Path $exe)) {
-    throw "No bundled oxyn-app.exe found. Run scripts/bundle-release.ps1 first."
+    throw "No bundled vela.exe found. Run scripts/bundle-release.ps1 first."
 }
 
 $tmpData = Join-Path $env:TEMP ("oxyn-net-audit-" + [Guid]::NewGuid().ToString("N"))
