@@ -1,14 +1,14 @@
 ---
 name: Bug report
-about: Report a bug or crash in Oxyn
+about: Report a bug or crash in Vela Browser
 title: "[Bug]: "
 labels: bug
 ---
 
 ## Environment
-- Oxyn version:
+- Vela version:
 - Windows version:
-- Sandbox active (`oxyn://about`):
+- Sandbox active (`vela://about`):
 
 ## Steps to Reproduce
 1. 

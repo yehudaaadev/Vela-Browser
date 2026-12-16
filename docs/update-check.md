@@ -1,19 +1,18 @@
-# Oxyn update checker — what it is and exactly what is sent (Stage 5, Part 3.1)
+# Vela Browser update checker — what it is and exactly what is sent
 
 ## Behavior
 
-- **Manual only.** Oxyn performs zero update checks on startup, on a timer, or in the
-  background. The only trigger is the user clicking **Check for updates** on
-  `oxyn://about`, which calls `oxyn://api/update/check` (POST) and then polls
-  `oxyn://api/update/status` (POST).
+- **Manual only.** Vela performs zero unsolicited update checks unless configured with `UPDATE_REPO` / `auto_update_notify`. Clicking **Check for updates** on
+  `vela://about` calls `vela://api/update/check` (POST) and then polls
+  `vela://api/update/status` (POST).
 - **Report-only.** The checker answers one question: *is there a newer release, and
   where is it?* It never downloads, extracts, verifies, or installs anything. Applying
   an update is a manual user act documented in `docs/auto-update-design.md`
   (SHA-256 procedure, item 15).
 - **Disabled by default.** The checker is active only when the `UPDATE_REPO` environment
-  variable is set to `owner/name`. Beta builds ship without it set, so `oxyn://about`
+  variable is set to `owner/name`. Beta builds ship without it set, so `vela://about`
   says "checking is disabled" instead of calling home. At release time the publisher sets
-  `UPDATE_REPO` (e.g. `owner/oxyn`); no code path other than `configured_repo()` reads it.
+  `UPDATE_REPO` (e.g. `yehudaaadev/Vela-Browser`); no code path other than `configured_repo()` reads it.
 
 ## Exactly what is sent to the network
 
@@ -34,7 +33,7 @@ User-Agent: oxyn-updater
 - Unauthenticated GitHub API: rate-limited to 60 requests/hour per IP. One manual click
   is one request; this is a limitation to know, not a leak.
 
-## What is received and what Oxyn does with it
+## What is received and what Vela does with it
 
 From the JSON: `tag_name` (latest version), `html_url` (release page), `published_at`,
 and `assets[].browser_download_url` (the Windows artifact, preferring `.msi` > `.exe` >

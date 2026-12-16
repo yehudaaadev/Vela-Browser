@@ -1,4 +1,4 @@
-# Building Oxyn from Source (Windows x86_64)
+# Building Vela Browser from Source (Windows x86_64)
 
 ## Prerequisites
 

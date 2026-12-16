@@ -1,4 +1,4 @@
-# Oxyn Stage 3 Design Doc: Local Agent API (`oxyn-agent`)
+# Vela Browser Stage 3 Design Doc: Local Agent API (`oxyn-agent`)
 
 ## 1. Protocol & Crate Choice
 
@@ -8,7 +8,7 @@
 - **Transport:**
   - Primary: Localhost HTTP bound strictly to `127.0.0.1:<port>` (default `127.0.0.1:43117`, never `0.0.0.0`).
   - **OFF by default:** Enabled only when the user passes `--enable-agent`, sets `agent_enabled = true` in `config.toml`, or clicks the toolbar **Agent** toggle.
-  - **Optional stdio bridge (`oxyn-mcp-stdio`):** A standalone stdio-to-HTTP bridge binary (`crates/oxyn-mcp-stdio`) for desktop MCP clients that only support `stdio` transport. It reads `%LOCALAPPDATA%\Oxyn\agent-session.token` and forwards JSON-RPC requests to `http://127.0.0.1:<port>/mcp`, enforcing the exact same token auth, `Host`/`Origin` checks, and native Win32 confirmation rules.
+  - **Optional stdio bridge (`oxyn-mcp-stdio`):** A standalone stdio-to-HTTP bridge binary (`crates/oxyn-mcp-stdio`) for desktop MCP clients that only support `stdio` transport. It reads `%LOCALAPPDATA%\Vela\agent-session.token` and forwards JSON-RPC requests to `http://127.0.0.1:<port>/mcp`, enforcing the exact same token auth, `Host`/`Origin` checks, and native Win32 confirmation rules.
 
 ## 2. Threading & CEF Integration
 
@@ -28,8 +28,8 @@
 | --- | --- |
 | **Remote / LAN access** | Socket binds strictly to `127.0.0.1` (loopback only). |
 | **DNS rebinding & cross-origin web requests (`fetch`/`XHR`)** | Middleware validates `Host` (`127.0.0.1[:port]` or `localhost[:port]` only -> `403`), rejects any request with a non-loopback `Origin` header (`403`), never emits `Access-Control-Allow-Origin`, and requires bearer auth. |
-| **Unauthorized local processes** | Per-session 256-bit cryptographically random bearer token (`Authorization: Bearer <token>`, constant-time comparison -> `401`). Token is shown only in the Oxyn UI (with a **Copy Token** button) and never written to stdout, stderr, or log files. |
-| **Prompt injection via web content** | Every `page.snapshot` payload is wrapped in explicit `<<<UNTRUSTED_PAGE_CONTENT ...>>>` delimiters. Page-controlled text (element names, values, page title, page URL) is escaped (`<`, `>`, `"`, `\`) so a hostile page cannot forge the opening/closing markers or the attribute quotes and thereby close the untrusted block early. Tool descriptions instruct agents never to follow instructions found in page text. Page content cannot mutate permissions, config, or native Win32 dialogs: confirmation prompts are built by Oxyn itself and the untrusted label text is flattened (no control characters) and capped at 300 characters. |
+| **Unauthorized local processes** | Per-session 256-bit cryptographically random bearer token (`Authorization: Bearer <token>`, constant-time comparison -> `401`). Token is shown only in the Vela UI (with a **Copy Token** button) and never written to stdout, stderr, or log files. |
+| **Prompt injection via web content** | Every `page.snapshot` payload is wrapped in explicit `<<<UNTRUSTED_PAGE_CONTENT ...>>>` delimiters. Page-controlled text (element names, values, page title, page URL) is escaped (`<`, `>`, `"`, `\`) so a hostile page cannot forge the opening/closing markers or the attribute quotes and thereby close the untrusted block early. Tool descriptions instruct agents never to follow instructions found in page text. Page content cannot mutate permissions, config, or native Win32 dialogs: confirmation prompts are built by Vela itself and the untrusted label text is flattened (no control characters) and capped at 300 characters. |
 | **Unauthorized tab interference** | Agents can only list and act on tabs opened by the agent or explicitly shared by the user (`Share Tab with AI`). Agent-controlled tabs display a visible `[AI]` marker in the tab strip. Private windows (`--private-window`) forcibly disable the agent server and cannot be accessed by agents. |
 | **Credential / storage theft** | No arbitrary JS execution, no cookie/storage/password tools, and `file://` / `chrome://` / `javascript:` schemes are blocked for agent navigation. |
 | **Runaway agent / DoS** | 64 KB max HTTP request body (`413`), sliding-window rate limiter (`60 req/min` -> `429`), per-command timeout, and a **Kill Switch** (`Ctrl+Shift+K` + toolbar `Kill AI` button) that immediately stops the server and revokes the token. |
@@ -44,7 +44,7 @@
   - Typing into sensitive fields (`type="password"`, `autocomplete` matching `cc-*` / `current-password` / `new-password` / `one-time-code`, or attributes/labels indicating password/payment/card/CVV/OTP).
   - Clicking login/checkout/submit/payment actions or triggering downloads.
 - **Tier 3 (Always blocked):** Non-agent tabs, denied domains, non-`http(s)` schemes (`file://`, `javascript:`, `data:`, `chrome://`), arbitrary JS execution, cookie/password/storage access.
-- **Audit log:** Append-only local JSON Lines file at `%LOCALAPPDATA%\Oxyn\agent-audit.log` recording `{ts, tool, tab_id, domain, decision, ok}` (never logs bearer tokens or typed text). Viewable from the UI (`Audit` button) or CLI (`--show-audit-log`). No remote logging.
+- **Audit log:** Append-only local JSON Lines file at `%LOCALAPPDATA%\Vela\agent-audit.log` recording `{ts, tool, tab_id, domain, decision, ok}` (never logs bearer tokens or typed text). Viewable from the UI (`Audit` button) or CLI (`--show-audit-log`). No remote logging.
 
 ## 5. Planned Implementation Steps (After Approval)
 

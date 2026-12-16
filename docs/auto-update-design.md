@@ -1,10 +1,10 @@
-# Oxyn Updates: Manual SHA-256 Verification and Future Auto-Update Design
+# Vela Browser Updates: Manual SHA-256 Verification and Auto-Update Design
 
 Updated for Stage 5 (Part 3.2).
 
 ## 1. Current Status (Beta)
 
-- **Manual check only**: Oxyn ships with a report-only update checker triggered exclusively by clicking **Check for updates** on `oxyn://about` (see [docs/update-check.md](update-check.md)). It makes zero silent background requests and never downloads or executes anything.
+- **Manual check only**: Vela ships with a report-only update checker triggered by clicking **Check for updates** on `vela://about` (see [docs/update-check.md](update-check.md)). It never downloads or executes anything silently.
 - **Manual installation**: Until signed auto-updates are implemented, users download releases manually and verify integrity with SHA-256 before running an installer or extracting a portable archive.
 
 ## 2. User Procedure: Verifying a Release with SHA-256 (Windows)
@@ -20,13 +20,13 @@ Place both files in the same folder (for example, `Downloads`).
 In PowerShell:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\oxyn-0.3.0-beta.1-windows-x64.zip
+Get-FileHash -Algorithm SHA256 .\Vela-<version>-win64-portable.zip
 ```
 
 Or in Command Prompt (`cmd.exe`):
 
 ```cmd
-certutil -hashfile oxyn-0.3.0-beta.1-windows-x64.zip SHA256
+certutil -hashfile Vela-<version>-win64-portable.zip SHA256
 ```
 
 ### Step 3: Compare against `SHA256SUMS.txt`
@@ -34,7 +34,7 @@ certutil -hashfile oxyn-0.3.0-beta.1-windows-x64.zip SHA256
 Open `SHA256SUMS.txt` or compare automatically in PowerShell:
 
 ```powershell
-$file = "oxyn-0.3.0-beta.1-windows-x64.zip"
+$file = "Vela-<version>-win64-portable.zip"
 $expected = (Select-String -Path .\SHA256SUMS.txt -Pattern ([regex]::Escape($file)) | Select-Object -First 1).Line.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)[0]
 $actual = (Get-FileHash -Algorithm SHA256 ".\$file").Hash
 if ($actual.Equals($expected, [System.StringComparison]::OrdinalIgnoreCase)) {

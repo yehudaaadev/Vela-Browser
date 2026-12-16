@@ -1,4 +1,4 @@
-# Oxyn security review — Stage 5 beta (Part 2.7)
+# Vela Browser security review — Stage 5 baseline
 
 Companion to `docs/threat-model.md` (adversary definitions A1–A7). This document records
 what was checked during Stage 5, what was found, what was fixed in-tree, and what remains
@@ -15,13 +15,13 @@ beyond the seeded harness (see "Remains").
 
 | Area | What was checked | Where | Item / commit |
 | --- | --- | --- | --- |
-| State writes | Every file under `%LOCALAPPDATA%\Oxyn` written atomically (temp + fsync + rename); corrupted/truncated/non-UTF-8 config falls back to defaults | `oxyn-core/src/atomic.rs`, `oxyn-app/src/config.rs` | 2, `962a389` |
+| State writes | Every file under `%LOCALAPPDATA%\Vela` written atomically (temp + fsync + rename); corrupted/truncated/non-UTF-8 config falls back to defaults | `oxyn-core/src/atomic.rs`, `oxyn-app/src/config.rs` | 2, `962a389` |
 | Crashes | Per-tab renderer isolation, local crash page, local-only crash reports (50-file cap, never uploaded), unclean-shutdown marker | `oxyn-app/src/{tabs,cef_app,crash}.rs` | 4–5, `c8cb33a`, `1ebbc7b` |
 | Soak | 10-minute scripted SMOKE RUN: 8 tabs, memory/handle/proc counts, crash dir empty | `scripts/soak-test.ps1` | 6 |
 | Threat model | A1–A7 written from code, not memory | `docs/threat-model.md` | 7, `37a31eb` |
-| `oxyn://` IPC | CSP, referrer/frame restrictions, POST-only state-changing routes, URL/body caps, no script interpolation (data-* attrs), `javascript:`/`data:` popup block | `oxyn-app/src/{scheme,cef_app}.rs` | 8, `4117007` |
+| `vela://` IPC | CSP, referrer/frame restrictions, POST-only state-changing routes, URL/body caps, no script interpolation (data-* attrs), `javascript:`/`data:` popup block | `oxyn-app/src/{scheme,cef_app}.rs` | 8, `4117007` |
 | Path traversal / injection | Download-name sanitisation (path/colon/control, 255 cap), session-restore gated to http(s), adblock filter update rejects >64 MiB lists | `oxyn-app/src/tabs.rs`, `oxyn-adblock` | 9, `2db4fb9` |
-| Agent isolation | `is_forbidden_agent_url` (no `oxyn://`, `file://`, `javascript:`, `data:`), enforced in tab open/navigate and click/type; private windows refuse agent tabs entirely | `oxyn-agent/src/policy.rs`, `oxyn-app/src/tabs.rs` | 10, `2a9a2e7` |
+| Agent isolation | `is_forbidden_agent_url` (no `vela://`, `file://`, `javascript:`, `data:`), enforced in tab open/navigate and click/type; private windows refuse agent tabs entirely | `oxyn-agent/src/policy.rs`, `oxyn-app/src/tabs.rs` | 10, `2a9a2e7` |
 | Audit/deny/clippy/fuzz | `cargo deny check` green; `cargo audit` 0 vulnerabilities (1 allowed warning); clippy `-D warnings` clean; seeded mutation harness on 4 hand-written parsers; nightly libFuzzer targets pinned in `fuzz/` | `a7d06d5` | 11 |
 | Adversarial agent | Prompt injection, forged framing markers, fake confirms, hostile local pages, overlays, disguised sensitive fields | `crates/oxyn-agent/tests/adversarial_test.rs` | 12, `09dd8b7` |
 
@@ -48,8 +48,8 @@ Known and accepted for beta; each has an owner path, not a hand-wave.
 
 | # | Residual risk | Why it stays | Path to closure |
 | --- | --- | --- | --- |
-| R1 | **Prompt injection is mitigated, not solved.** A user who clicks *Allow once* on a hostile prompt authorises that one action. | Design: native confirms with default **Deny** are the boundary; Oxyn cannot know which web action is "harmless". | Documented in `docs/agent-quickstart.md` + this doc; task sessions (items 27–29) shrink per-task scope. |
-| R2 | **CEF/Chromium memory unsafety.** The renderer is Chromium; its CVEs are out of Oxyn's control. | Vendor reality. | Chromium-age warning surfaced in chrome (item 16); follow CEF security releases; beta checksums let users pin what they installed (item 31). |
+| R1 | **Prompt injection is mitigated, not solved.** A user who clicks *Allow once* on a hostile prompt authorises that one action. | Design: native confirms with default **Deny** are the boundary; Vela cannot know which web action is "harmless". | Documented in `docs/agent-quickstart.md` + this doc; task sessions (items 27–29) shrink per-task scope. |
+| R2 | **CEF/Chromium memory unsafety.** The renderer is Chromium; its CVEs are out of Vela's control. | Vendor reality. | Chromium-age warning surfaced in chrome (item 16); follow CEF security releases; beta checksums let users pin what they installed (item 31). |
 | R3 | **Same-user malware** can read the 256-bit token file and drive the agent while it runs. | No OS-level IPC isolation in beta. | Threat model A3 names the upgrade: named pipe/ALPC channel with explicit DACL. |
 | R4 | **Parse bugs in hand-written parsers.** Seeded mutation harness runs under `cargo test` (512 mutants × 4 parsers) and `fuzz/` holds nightly libFuzzer targets, but nightly/libFuzzer is **not installed on this machine**, so those targets are pinned, not executed. | Toolchain limit, stated honestly. | Run `cargo +nightly fuzz run` on a nightly toolchain before/after release; the stable harness already caught one real panic (S1). |
 | R5 | **`cargo audit` not previously in the loop.** Installed and run: 0 vulnerabilities, 1 allowed warning (`chrono` RUSTSEC-2026-0543 "unmaintained", transitive via `rmcp`; no fixed upgrade). | Upstream maintenance status. | Track the advisory; re-audit in CI on every dependency bump. |
@@ -61,7 +61,7 @@ Known and accepted for beta; each has an owner path, not a hand-wave.
 
 - No external/penetration-test firm; this is a first-party review.
 - No memory-safety or binary-hardening changes to CEF itself (out of scope, R2).
-- No extension sandbox — extensions are out of scope for Oxyn.
+- No extension sandbox — extensions are out of scope for Vela.
 - No macOS/Linux/mobile security story — Windows-only ship.
 - No claim of protection against a compromised OS font/rendering stack.
 

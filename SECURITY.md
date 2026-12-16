@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.2.x` (Stage 4, current `master`) | Yes (experimental / pre-release) |
-| `< 0.2.0` | No |
+| `0.4.x` (current `main`) | Yes (pre-release) |
+| `< 0.4.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -25,8 +25,8 @@ remediation timeline within 7 days.
 ## Sandbox and Process Isolation
 
 - **Bundled release builds (`scripts/bundle-release.ps1`):** `oxyn-app` builds as
-  a `cdylib` (`oxyn-app.dll`) with `cef` feature `sandbox` enabled and runs via
-  CEF's `bootstrap.exe` (`oxyn-app.exe`) with `Settings { no_sandbox: 0, .. }` and
+  a `cdylib` (`vela.dll`) with `cef` feature `sandbox` enabled and runs via
+  CEF's `bootstrap.exe` (`vela.exe`) with `Settings { no_sandbox: 0, .. }` and
   non-null `sandbox_info`. CEF renderer, GPU, and sandboxed utility subprocesses
   run under Windows restricted tokens / AppContainer sandboxing, and the UI
   displays `SBX:ON`.
@@ -46,9 +46,9 @@ remediation timeline within 7 days.
     unsandboxed renderer processes.
   - Because the browser process itself runs under the current user's Windows account,
     local malware running as the same Windows user can read the user's token file
-    in `%LOCALAPPDATA%\Oxyn\` or attach to processes.
-  - No zero-day Chromium/CEF sandbox escapes can be mitigated in Oxyn beyond keeping
+    in `%LOCALAPPDATA%\Vela\` or attach to processes.
+  - No zero-day Chromium/CEF sandbox escapes can be mitigated in Vela beyond keeping
     the pinned `cef` version updated.
-- **Zero telemetry:** Oxyn collects no telemetry, analytics, or crash reports and
+- **Zero telemetry:** Vela collects no telemetry, analytics, or crash reports and
   makes no unsolicited outbound network calls at startup (manual filter updates
   via `--update-filters` contact only `easylist.to`).

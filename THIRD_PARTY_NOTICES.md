@@ -1,9 +1,9 @@
 # Third-Party Notices
 
-Oxyn is licensed under the Mozilla Public License, version 2.0 (MPL-2.0). See
+Vela Browser is licensed under the Mozilla Public License, version 2.0 (MPL-2.0). See
 [LICENSE](LICENSE) for the full license text.
 
-Oxyn builds on the following third-party open-source components (audited via `cargo deny check` against `deny.toml`):
+Vela Browser builds on the following third-party open-source components (audited via `cargo deny check` against `deny.toml`):
 
 ## Chromium
 
@@ -69,4 +69,4 @@ Oxyn builds on the following third-party open-source components (audited via `ca
 
 - Repository: <https://github.com/lucide-icons/lucide>
 - License: ISC
-- Usage: Vector icon geometry (`crates/oxyn-app/src/icons.rs`) rendered in the native Win32 chrome and `oxyn://` internal pages.
+- Usage: Vector icon geometry (`crates/oxyn-app/src/icons.rs`) rendered in the native Win32 chrome and `vela://` internal pages.

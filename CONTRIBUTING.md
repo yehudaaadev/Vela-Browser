@@ -1,6 +1,6 @@
-# Contributing to Oxyn
+# Contributing to Vela Browser
 
-Thank you for your interest in contributing to Oxyn.
+Thank you for your interest in contributing to Vela Browser.
 
 ## Development Setup
 

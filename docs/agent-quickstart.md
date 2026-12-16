@@ -1,27 +1,27 @@
-# Oxyn Agent Quickstart (MCP)
+# Vela Browser Agent Quickstart (MCP)
 
-Oxyn exposes a localhost-only Model Context Protocol (MCP) server so local AI assistants (Claude Code, Cursor, or any MCP client) can browse tabs you open for them or explicitly share. The agent server is **disabled by default** and never runs inside private windows or `--safe-mode`.
+Vela exposes a localhost-only Model Context Protocol (MCP) server so local AI assistants (Claude Code, Cursor, or any MCP client) can browse tabs you open for them or explicitly share. The agent server is **disabled by default** and never runs inside private windows or `--safe-mode`.
 
-## 1. Enable the Agent Server in Oxyn
+## 1. Enable the Agent Server in Vela
 
-Start Oxyn with `--agent` (or toggle **AI** in the top chrome / Settings):
+Start Vela with `--agent` (or toggle **AI** in the top chrome / Settings):
 
 ```powershell
-.\target\release\bundle\oxyn-app.exe --agent
+.\target\release\bundle\vela.exe --agent
 ```
 
-Oxyn binds `http://127.0.0.1:43117/mcp` (configurable via `--agent-port`) and writes a per-session 256-bit bearer token to `%LOCALAPPDATA%\Oxyn\agent-token` (restricted to your Windows user ACL). You can also click **Copy Token** in the chrome (auto-clears clipboard after 30s).
+Vela binds `http://127.0.0.1:43117/mcp` (configurable via `--agent-port`) and writes a per-session 256-bit bearer token to `%LOCALAPPDATA%\Vela\agent-session.token` (restricted to your Windows user ACL). You can also click **Copy Token** in the chrome (auto-clears clipboard after 30s).
 
 ## 2. Connect via Stdio Bridge (`oxyn-mcp-stdio.exe`)
 
-Most desktop MCP clients (Claude Code, Cursor, Claude Desktop) prefer stdio MCP servers. Oxyn ships `oxyn-mcp-stdio.exe`, which reads `%LOCALAPPDATA%\Oxyn\agent-token` automatically and forwards JSON-RPC over localhost HTTP.
+Most desktop MCP clients (Claude Code, Cursor, Claude Desktop) prefer stdio MCP servers. Vela ships `oxyn-mcp-stdio.exe`, which reads `%LOCALAPPDATA%\Vela\agent-session.token` automatically and forwards JSON-RPC over localhost HTTP.
 
 ### Claude Code (`~/.claude.json` or `.mcp.json`)
 
 ```json
 {
   "mcpServers": {
-    "oxyn": {
+    "vela": {
       "command": "C:\\path\\to\\oxyn-mcp-stdio.exe",
       "args": []
     }
@@ -34,7 +34,7 @@ Most desktop MCP clients (Claude Code, Cursor, Claude Desktop) prefer stdio MCP 
 ```json
 {
   "mcpServers": {
-    "oxyn": {
+    "vela": {
       "command": "C:\\path\\to\\oxyn-mcp-stdio.exe",
       "args": []
     }
@@ -46,7 +46,7 @@ Most desktop MCP clients (Claude Code, Cursor, Claude Desktop) prefer stdio MCP 
 
 - **Endpoint**: `http://127.0.0.1:43117/mcp`
 - **Headers**:
-  - `Authorization: Bearer <token from %LOCALAPPDATA%\Oxyn\agent-token>`
+  - `Authorization: Bearer <token from %LOCALAPPDATA%\Vela\agent-session.token>`
   - `Host: 127.0.0.1:43117`
   - Do **not** send a browser `Origin` header (non-empty `Origin` headers are rejected to block DNS rebinding / CSRF).
 
@@ -72,10 +72,10 @@ Most desktop MCP clients (Claude Code, Cursor, Claude Desktop) prefer stdio MCP 
 
 ## 4. Security Checklist & Controls
 
-- **Hard isolation**: The agent can never access `oxyn://` internal pages, browser settings, or private windows.
+- **Hard isolation**: The agent can never access `vela://` internal pages, browser settings, or private windows.
 - **Unshared tabs stay invisible**: `tabs.list` only shows tabs opened by the agent or explicitly shared by you.
 - **Pause / Stop / Kill AI**:
   - **Pause / Stop task** takes effect at the next tool entry. Residual window: a tool call already waiting inside a native confirmation dialog or an in-flight CDP round-trip finishes or times out (15s UI timeout) before returning.
-  - **Kill AI** (`Ctrl+Shift+K` or the red `Kill AI` button in the chrome) immediately revokes the session token, deletes `%LOCALAPPDATA%\Oxyn\agent-token`, and shuts down the HTTP server.
-- **Audit log**: Every tool call and decision is appended locally to `%LOCALAPPDATA%\Oxyn\agent-audit.log`.
+  - **Kill AI** (`Ctrl+Shift+K` or the red `Kill AI` button in the chrome) immediately revokes the session token, deletes `%LOCALAPPDATA%\Vela\agent-session.token`, and shuts down the HTTP server.
+- **Audit log**: Every tool call and decision is appended locally to `%LOCALAPPDATA%\Vela\agent-audit.log`.
 - **Screenshots off by default**: `page.screenshot` is disabled unless started with `--agent-allow-screenshot`.
