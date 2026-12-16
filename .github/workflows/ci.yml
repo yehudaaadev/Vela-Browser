@@ -10,18 +10,18 @@ jobs:
     runs-on: windows-2022
     steps:
       - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e9e141698705e1274624829b3855d27d9b0047a4 # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@6a37f57f11359b329b0363f957a296bc06d80e06 # v1.13.0
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        uses: Swatinem/rust-cache@v2
 
       - name: Install CMake and Ninja
         run: choco install cmake ninja -y --no-progress
@@ -38,7 +38,7 @@ jobs:
           "$cefDir" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
