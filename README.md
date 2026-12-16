@@ -1,9 +1,21 @@
-# Oxyn Browser
+<p align="center">
+  <img src="branding/logo/vela-horizontal.svg" alt="Vela Browser" height="44" />
+</p>
 
-> **Status: `0.4.0` (Windows `x86_64`)** — unsigned local builds. See [docs/known-issues.md](docs/known-issues.md) for current limitations and unverified items before daily-driving.
+# Vela Browser
 
-Oxyn is an ad-free, memory-efficient, privacy-focused, agent-ready desktop web browser written in Rust on top of
-the Chromium Embedded Framework (CEF) via [`cef-rs`](https://github.com/tauri-apps/cef-rs).
+> **Status: `0.5.0` (Windows `x86_64`)** — See [docs/known-issues.md](docs/known-issues.md) for current limitations and [CHANGELOG](PROJECT_STATE.md) for verified features.
+
+Vela is an ad-free, memory-efficient, privacy-focused, agent-ready desktop web browser written in Rust on top of
+the Chromium Embedded Framework (CEF Alloy) via [`cef-rs`](https://github.com/tauri-apps/cef-rs), Direct2D, and Svelte 5.
+
+## Screenshots
+
+| Light (Soft Porcelain) | Dark (Midnight Slate) |
+| --- | --- |
+| ![Vela New Tab Light](docs/screenshots/vela/newtab-light.png) | ![Vela New Tab Dark](docs/screenshots/vela/newtab-dark.png) |
+| ![Vela Settings Light](docs/screenshots/vela/settings-light.png) | ![Vela Settings Dark](docs/screenshots/vela/settings-dark.png) |
+| ![Vela AI Agent Light](docs/screenshots/vela/agent-light.png) | ![Vela AI Agent Dark](docs/screenshots/vela/agent-dark.png) |
 
 ## Documentation
 
