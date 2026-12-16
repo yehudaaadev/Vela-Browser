@@ -1,17 +1,19 @@
-<p align="center">
-  <img src="branding/logo/vela-horizontal.svg" alt="Vela Browser" height="44" />
-</p>
+<img src="branding/logo/vela-blue.svg" alt="Vela Orbit Logo" width="88" align="right" />
 
-<p align="center">
+# Vela Browser
+
+Fast, ad-free, memory-efficient Windows desktop browser built with Rust, CEF Alloy, Direct2D, and Svelte 5 — with built-in AI Agent MCP support.
+
+<p align="left">
   <a href="https://github.com/yehudaaadev/Vale-Browser/releases"><img src="https://img.shields.io/github/v/release/yehudaaadev/Vale-Browser?include_prereleases&label=version&color=3b6cf5" alt="Version" /></a>
   <a href="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/ci.yml"><img src="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/release.yml"><img src="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+  <a href="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/release.yml"><img src="https://img.shields.io/badge/release-v0.5.0-3b6cf5" alt="Release" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0d1117?logo=windows" alt="Platform" />
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20CEF%20Alloy-648cff" alt="Engine" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-929baa" alt="License" /></a>
 </p>
 
-# Vela Browser
+<br clear="right" />
 
 > **Status: `0.5.0` (Windows `x86_64`)** — See [docs/known-issues.md](docs/known-issues.md) for current limitations and [CHANGELOG](PROJECT_STATE.md) for verified features.
 
