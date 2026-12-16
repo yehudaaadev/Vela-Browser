@@ -44,3 +44,39 @@ Updated: 2026-12-16
 
 - **Signing & distribution**: Provision Authenticode cert + production Ed25519 release pubkey, configure `git remote` / `UPDATE_REPO`, and publish signed release.
 - **Manual QA**: Fill in `docs/qa-checklist.md` (human Narrator listen-through, IME composition, multi-monitor DPI drag, top-site matrix including `kagi.com`, `github.com`, `wikipedia.org`, `youtube.com`) and run 30–120 min unattended soak (`scripts/soak-test.ps1 -Minutes 30 -Release`).
+
+
+## Next Session Blueprint (Ready to Execute on "lanjut")
+
+All features below are **opt-in / user-configurable in `vela://settings`** (Brave Search remains the clean default unless the user selects `Auto` or another provider).
+
+### 1. Local Password Manager (Windows DPAPI + CSV Import)
+- **[NEW] `crates/oxyn-core/src/passwords.rs`**: `PasswordEntry { id, origin, username, encrypted_password_b64, updated_at_unix }`, `PasswordStore` backed by `passwords.json` (`config::passwords_path()`), Windows DPAPI `CryptProtectData` / `CryptUnprotectData` (via `windows-sys` `Win32::Security::Cryptography`), `import_chrome_csv(&str)` (handles `name,url,username,password`). Export `pub mod passwords;` in `crates/oxyn-core/src/lib.rs`.
+- **[MODIFY] `crates/oxyn-app/src/config.rs`**: Add `passwords_path() -> PathBuf` and `pub password_manager_enabled: bool` (default `true`, toggleable in `vela://settings`).
+- **[MODIFY] `crates/oxyn-app/src/tabs.rs` & `scheme.rs`**: Add `GET vela://api/passwords`, `POST vela://api/passwords/save`, `POST vela://api/passwords/delete`, `POST vela://api/passwords/import-csv` (never return plaintext passwords in `api/passwords` list; return masked or reveal only on explicit user action). Add lightweight login-form submit/autofill JS hook in `cef_app.rs` (`on_load_end` for `http(s)://` when `password_manager_enabled`).
+- **[MODIFY] `ui/src/lib/api.ts`, `ui/src/lib/i18n.ts`, `ui/src/pages/Settings.svelte`**: Add Passwords manager + CSV import UI inside `#sec-privacy`.
+
+### 2. DRM Fallback (`Open in Edge / Chrome`)
+- **[MODIFY] `crates/oxyn-app/src/config.rs`**: Add `is_drm_domain(url: &str) -> bool` (`netflix.com`, `open.spotify.com`, `disneyplus.com`, `primevideo.com`, `tv.apple.com`) and `pub drm_fallback_prompt: bool` (default `true`, toggleable in `vela://settings`).
+- **[MODIFY] `crates/oxyn-app/src/tabs.rs` & `window.rs`**: Add `open_in_system_browser(url: &str)` (prefers Edge/Chrome executable or `ShellExecuteW` `"open"`), add **"Open in Edge / Chrome"** to `show_tab_context_menu` in `window.rs`, and show a non-blocking top banner when `is_drm_domain` is active.
+
+### 3. Expanded Search Providers + Opt-In Auto Search Mode
+- **[MODIFY] `crates/oxyn-app/src/config.rs` & `scheme.rs`**:
+  - Add presets: `perplexity` (`https://www.perplexity.ai/search?q={query}`), `qwant` (`https://www.qwant.com/?q={query}`), `bing` (`https://www.bing.com/search?q={query}`), plus bangs `!p`, `!q`, `!bi`, `!w` (Wikipedia), `!gh` (GitHub), `!yt` (YouTube).
+  - Add `"auto"` mode (`search_engine = "auto"`, **not default** — user selects in `vela://settings`): deterministic local routing in `resolve_search_query()`: research/long questions (>=6 words or `why/how/explain/jelaskan/mengapa/vs`) -> Perplexity; coding/tech (`rust/python/npm/git/error/api`) -> Brave; general -> user's `auto_search_fallback` (`brave`/`google`/`duckduckgo`).
+- **[MODIFY] `ui/src/pages/Settings.svelte` & `ui/src/lib/i18n.ts`**: Add `Auto (Smart)` and all new providers to the Search Engine selector.
+
+### 4. Pinned Favorites Grid, Multi-Profile Switcher & Split View
+- **[MODIFY] `crates/oxyn-app/src/window.rs` & `tabs.rs`**:
+  - **Pinned Favorites**: Render pinned tabs as compact icon/title tiles in a dedicated row above `TABS` in the sidebar.
+  - **Multi-Profile Switcher**: Add `profiles.json` in `oxyn_data_root()` + menu/dock switcher that launches `vela.exe` with `--user-data-dir=<profile_dir>` / `VELA_USER_DATA_DIR`.
+  - **Split View**: Store `split_tab_id: Option<TabId>` in `BrowserState`; in `layout_chrome_and_browser()`, lay out primary `active_child` (left 50%) and `split_child` (right 50%) side by side, toggled via `show_tab_context_menu` ("Open in Split View").
+
+### 5. Command Palette (`Ctrl+K`) & Reader Mode (`Ctrl+Alt+R`)
+- **[MODIFY] `crates/oxyn-app/src/popups.rs` & `window.rs`**: Extend `show_tab_search` (`Ctrl+K`) into a unified **Command Palette** (switch tabs, search bookmarks/history, toggle Split View, switch search mode, open Settings/New Private Window).
+- **[MODIFY] `crates/oxyn-app/src/window.rs` & `cef_app.rs`**: Add `Ctrl+Alt+R` **Reader Mode** that injects a local DOM article-extraction stylesheet/overlay matching the active Light/Dark palette.
+
+### Verification Commands After Implementation
+1. `Push-Location ui; npm run check; if ($LASTEXITCODE -eq 0) { npm run build }; Pop-Location`
+2. `cargo test --workspace -q; if ($LASTEXITCODE -eq 0) { cargo clippy -q --workspace --all-targets -- -D warnings }`
+3. `& .\scripts\bundle-release.ps1; if ($LASTEXITCODE -eq 0) { & .\scripts\smoke-ui.ps1 }`
