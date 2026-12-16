@@ -5,9 +5,9 @@
 Fast, ad-free, memory-efficient Windows desktop browser built with Rust, CEF Alloy, Direct2D, and Svelte 5 — with built-in AI Agent MCP support.
 
 <p align="left">
-  <a href="https://github.com/yehudaaadev/Vale-Browser/releases"><img src="https://img.shields.io/github/v/release/yehudaaadev/Vale-Browser?include_prereleases&label=version&color=3b6cf5" alt="Version" /></a>
-  <a href="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yehudaaadev/Vale-Browser/ci.yml?branch=main&label=CI" alt="CI" /></a>
-  <a href="https://github.com/yehudaaadev/Vale-Browser/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/yehudaaadev/Vale-Browser/release.yml?label=Release" alt="Release" /></a>
+  <a href="https://github.com/yehudaaadev/Vela-Browser/releases"><img src="https://img.shields.io/github/v/release/yehudaaadev/Vela-Browser?include_prereleases&label=version&color=3b6cf5" alt="Version" /></a>
+  <a href="https://github.com/yehudaaadev/Vela-Browser/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yehudaaadev/Vela-Browser/ci.yml?branch=main&label=CI" alt="CI" /></a>
+  <a href="https://github.com/yehudaaadev/Vela-Browser/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/yehudaaadev/Vela-Browser/release.yml?label=Release" alt="Release" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0d1117?logo=windows" alt="Platform" />
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20CEF%20Alloy-648cff" alt="Engine" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-929baa" alt="License" /></a>
@@ -19,7 +19,7 @@ Fast, ad-free, memory-efficient Windows desktop browser built with Rust, CEF All
 
 ## Download & Install
 
-Grab the latest Windows `x64` build from [**GitHub Releases**](https://github.com/yehudaaadev/Vale-Browser/releases):
+Grab the latest Windows `x64` build from [**GitHub Releases**](https://github.com/yehudaaadev/Vela-Browser/releases):
 
 - **Installer**: `VelaSetup-<version>-win64.exe` (includes Terms/License review, optional desktop shortcut, and clean uninstaller)
 - **Portable**: `Vela-<version>-win64-portable.zip` (extract anywhere and run `vela.exe`)
