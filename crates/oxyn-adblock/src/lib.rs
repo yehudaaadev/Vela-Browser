@@ -216,9 +216,14 @@ impl AdblockEngine {
         {
             return None;
         }
-        if let Some(ref h) = host
+        // adblock-rust's `url_cosmetic_resources` only consults the request
+        // hostname (+ generic-hide flag), so the computed stylesheet depends on
+        // the host alone; keying the cache by hostname maximizes hits while
+        // staying correct for path/query variations of the same host.
+        let cache_key = host.clone().unwrap_or_default();
+        if !cache_key.is_empty()
             && let Ok(cache) = self.cosmetic_cache.lock()
-            && let Some(cached) = cache.get(h)
+            && let Some(cached) = cache.get(&cache_key)
         {
             return cached.clone();
         }
@@ -257,13 +262,13 @@ impl AdblockEngine {
             }
         };
 
-        if let Some(h) = host
+        if !cache_key.is_empty()
             && let Ok(mut cache) = self.cosmetic_cache.lock()
         {
             if cache.len() >= COSMETIC_CSS_CACHE_CAP {
                 cache.clear();
             }
-            cache.insert(h, result.clone());
+            cache.insert(cache_key, result.clone());
         }
         result
     }
@@ -389,21 +394,26 @@ pub fn strip_tracking_params(raw_url: &str) -> Option<String> {
         return None;
     }
 
-    let pairs: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    if pairs.is_empty() {
+    let raw_query = parsed.query()?.to_string();
+    if raw_query.is_empty() {
         return None;
     }
 
-    let mut kept = Vec::with_capacity(pairs.len());
+    // Filter the raw `&`-separated pairs without re-encoding unrelated values.
+    // Re-encoding through `query_pairs_mut()` would turn `+` into `%20`, alter
+    // duplicate/empty-value params, and break signed CDN URLs.
+    let mut kept: Vec<&str> = Vec::new();
     let mut removed_any = false;
-    for (k, v) in pairs {
-        if is_tracking_param(&k) {
+    for pair in raw_query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let raw_key = pair.split_once('=').map(|(k, _)| k).unwrap_or(pair);
+        let decoded_key = decode_query_component(raw_key);
+        if is_tracking_param(&decoded_key) {
             removed_any = true;
         } else {
-            kept.push((k, v));
+            kept.push(pair);
         }
     }
 
@@ -414,11 +424,7 @@ pub fn strip_tracking_params(raw_url: &str) -> Option<String> {
     if kept.is_empty() {
         parsed.set_query(None);
     } else {
-        let mut serializer = parsed.query_pairs_mut();
-        serializer.clear();
-        for (k, v) in kept {
-            serializer.append_pair(&k, &v);
-        }
+        parsed.set_query(Some(&kept.join("&")));
     }
 
     Some(parsed.into())
@@ -479,13 +485,14 @@ fn download_to_file(url: &str, dest: &Path) -> Result<u64, String> {
     if dest.exists() {
         let _ = fs::remove_file(dest);
     }
-    fs::rename(&tmp, dest).map_err(|e| {
-        format!(
+    if let Err(e) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
             "Failed to move {} to {}: {e}",
             tmp.display(),
             dest.display()
-        )
-    })?;
+        ));
+    }
 
     Ok(meta.len())
 }
@@ -512,6 +519,40 @@ fn compute_filter_fingerprint(lists: &[&str]) -> String {
 fn is_tracking_param(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.starts_with("utm_") || EXACT_TRACKING_PARAMS.contains(&lower.as_str())
+}
+
+fn decode_query_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                };
+                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -609,6 +650,14 @@ mod tests {
         assert_eq!(
             strip_tracking_params("https://example.com/post?id=42&lang=en"),
             None
+        );
+        // Unrelated params keep their raw encoding (plus signs, duplicate keys, empty values).
+        assert_eq!(
+            strip_tracking_params(
+                "https://example.com/s?q=a+b&tag=x&tag=y&empty=&utm_source=mail&sig=ab%2Bcd"
+            )
+            .as_deref(),
+            Some("https://example.com/s?q=a+b&tag=x&tag=y&empty=&sig=ab%2Bcd")
         );
         assert_eq!(strip_tracking_params("data:text/html,hi"), None);
     }
@@ -737,14 +786,22 @@ mod tests {
 
     #[test]
     fn cosmetic_css_cache_hits_and_invalidates_on_allowlist_change() {
-        let mut engine = AdblockEngine::from_filter_lists(&["example.com##.promo-banner"]);
+        let mut engine = AdblockEngine::from_filter_lists(&[
+            "example.com##.promo-banner",
+            "other.test##.other-only",
+        ]);
         assert_eq!(engine.cosmetic_cache_len(), 0);
         let first = engine.cosmetic_css_for_url("https://example.com/article");
         assert!(first.as_deref().is_some_and(|c| c.contains(".promo-banner")));
         assert_eq!(engine.cosmetic_cache_len(), 1);
-        let second = engine.cosmetic_css_for_url("https://example.com/other");
-        assert_eq!(first, second);
+        // Same host hits the cache (adblock-rust scopes cosmetic rules by host).
+        let again = engine.cosmetic_css_for_url("https://example.com/other");
+        assert_eq!(first, again);
         assert_eq!(engine.cosmetic_cache_len(), 1);
+        // A different host has its own rules and cache entry.
+        let second = engine.cosmetic_css_for_url("https://other.test/x");
+        assert!(second.as_deref().is_some_and(|c| c.contains(".other-only")));
+        assert_eq!(engine.cosmetic_cache_len(), 2);
 
         engine.toggle_allowlist("example.com");
         assert_eq!(engine.cosmetic_cache_len(), 0);

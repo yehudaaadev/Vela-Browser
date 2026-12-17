@@ -10,7 +10,7 @@ use std::{
 
 use cef::Rect;
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{GlobalFree, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, ClientToScreen,
         CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
@@ -262,6 +262,28 @@ fn update_banner_h() -> i32 {
     }
     if tabs::pending_update_notification().is_some() {
         dpi(STALE_BANNER_HEIGHT)
+    } else {
+        0
+    }
+}
+
+fn stale_banner_h() -> i32 {
+    if CONTENT_FULLSCREEN.with(|c| c.get()) {
+        return 0;
+    }
+    if !STALE_BANNER_DISMISSED.with(|c| c.get()) && crate::scheme::chromium_stale_warning().is_some() {
+        dpi(STALE_BANNER_HEIGHT)
+    } else {
+        0
+    }
+}
+
+fn find_bar_h() -> i32 {
+    if CONTENT_FULLSCREEN.with(|c| c.get()) {
+        return 0;
+    }
+    if FIND_BAR_OPEN.with(|c| c.get()) {
+        dpi(32)
     } else {
         0
     }
@@ -850,7 +872,12 @@ pub fn copy_text_to_clipboard(text: &str) {
             if !locked.is_null() {
                 ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), locked.cast::<u8>(), bytes);
                 GlobalUnlock(hmem);
-                let _ = SetClipboardData(CF_UNICODETEXT, hmem);
+                if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                    // Ownership was not transferred: free the block or it leaks.
+                    let _ = GlobalFree(hmem);
+                }
+            } else {
+                let _ = GlobalFree(hmem);
             }
         }
         let _ = CloseClipboard();
@@ -883,6 +910,9 @@ pub fn clear_clipboard_if_token() {
     };
     unsafe {
         if OpenClipboard(owner) == 0 {
+            // Clipboard is busy: keep the pending token so the next timer tick
+            // (or shutdown) can still wipe it.
+            PENDING_CLIPBOARD_TOKEN.with(|slot| *slot.borrow_mut() = Some(expected_token));
             return;
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
@@ -891,7 +921,9 @@ pub fn clear_clipboard_if_token() {
             if !locked.is_null() {
                 let mut len = 0usize;
                 let ptr_u16 = locked.cast::<u16>();
-                while *ptr_u16.add(len) != 0 && len < 4096 {
+                // Bound check first: the string is NUL-terminated but the bound
+                // must be tested before dereferencing.
+                while len < 4096 && *ptr_u16.add(len) != 0 {
                     len += 1;
                 }
                 let slice = std::slice::from_raw_parts(ptr_u16, len);
@@ -926,7 +958,13 @@ pub fn browser_bounds(main_hwnd: HWND) -> Rect {
     let rw = rail_w();
     let bezel = viewport_bezel();
     let left = rw + bezel;
-    let top = drag_strip_h() + recovery_banner_h() + update_banner_h();
+    // The viewport starts below every visible chrome band (banners, find bar),
+    // otherwise the browser child window covers them.
+    let top = drag_strip_h()
+        + recovery_banner_h()
+        + update_banner_h()
+        + stale_banner_h()
+        + find_bar_h();
     let right = ((rc.right - rc.left) - bezel).max(left + 1);
     let bottom = ((rc.bottom - rc.top) - bezel).max(top + 1);
     Rect {
@@ -968,7 +1006,10 @@ pub fn resize_and_show_child(main_hwnd: HWND, child_hwnd: HWND) {
 
 pub fn sync_chrome_ui() {
     sync_tab_bar();
-    sync_address_bar(true);
+    // Background title/update events must never clobber text the user is
+    // actively typing: only refresh the bar when it does not have focus.
+    // Explicit navigation paths keep calling `sync_address_bar(true)`.
+    sync_address_bar(false);
     sync_nav_buttons();
 }
 
@@ -2285,7 +2326,12 @@ unsafe extern "system" fn main_wnd_proc(
                         );
                     } else {
                         DOWNLOAD_TOAST_RECT.with(|col| {
-                            col.set(RECT { left: 0, top: 0, right: 0, bottom: 0 });
+                            col.set(RECT {
+                                left: 0,
+                                top: 0,
+                                right: 0,
+                                bottom: 0,
+                            });
                         });
                     }
                     }
@@ -2646,8 +2692,10 @@ unsafe extern "system" fn main_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
-            tabs::kill_agent_server();
+            // Only kill the agent when the close actually proceeds; a deferred
+            // close (modal in a tab) must not orphan a running agent task.
             if tabs::request_close_all() {
+                tabs::kill_agent_server();
                 let has_live = tabs::has_live_browsers();
                 unsafe { DestroyWindow(hwnd) };
                 if !has_live {
@@ -2662,7 +2710,11 @@ unsafe extern "system" fn main_wnd_proc(
             unsafe {
                 KillTimer(hwnd, TIMER_SLEEP_CHECK);
                 KillTimer(hwnd, TIMER_UPDATE_CHECK);
+                KillTimer(hwnd, TIMER_CLIPBOARD_CLEAR);
             }
+            // Wipe the pending agent token from the clipboard now; no timer
+            // will fire after destruction.
+            clear_clipboard_if_token();
             let font = tabs::with_state_mut(|s| {
                 s.main_hwnd = ptr::null_mut();
                 let f = s.toolbar.font;
@@ -3062,10 +3114,12 @@ unsafe extern "system" fn address_edit_proc(
         if vk == VK_DOWN && crate::popups::is_autocomplete_open() {
             if let Some(url) = crate::popups::autocomplete_move_selection(1) {
                 let wide = to_wide(&url);
+                // EM_SETSEL indexes UTF-16 units, not UTF-8 bytes.
+                let caret = wide.len().saturating_sub(1) as isize;
                 SUPPRESS_ADDR_EN_CHANGE.with(|c| c.set(true));
                 unsafe {
                     SetWindowTextW(hwnd, wide.as_ptr());
-                    SendMessageW(hwnd, EM_SETSEL, url.len() as WPARAM, url.len() as LPARAM);
+                    SendMessageW(hwnd, EM_SETSEL, caret as WPARAM, caret as LPARAM);
                 }
                 SUPPRESS_ADDR_EN_CHANGE.with(|c| c.set(false));
             }
@@ -3074,10 +3128,12 @@ unsafe extern "system" fn address_edit_proc(
         if vk == VK_UP && crate::popups::is_autocomplete_open() {
             if let Some(url) = crate::popups::autocomplete_move_selection(-1) {
                 let wide = to_wide(&url);
+                // EM_SETSEL indexes UTF-16 units, not UTF-8 bytes.
+                let caret = wide.len().saturating_sub(1) as isize;
                 SUPPRESS_ADDR_EN_CHANGE.with(|c| c.set(true));
                 unsafe {
                     SetWindowTextW(hwnd, wide.as_ptr());
-                    SendMessageW(hwnd, EM_SETSEL, url.len() as WPARAM, url.len() as LPARAM);
+                    SendMessageW(hwnd, EM_SETSEL, caret as WPARAM, caret as LPARAM);
                 }
                 SUPPRESS_ADDR_EN_CHANGE.with(|c| c.set(false));
             }
@@ -3207,12 +3263,8 @@ fn handle_shortcut(wparam: WPARAM) -> bool {
             true
         }
         VK_L => {
-            if RAIL_COLLAPSED.with(|c| c.get()) {
-                let main_hwnd = tabs::with_state(|s| s.main_hwnd);
-                crate::popups::show_tab_search(main_hwnd, current_dpi());
-            } else {
-                focus_address_bar();
-            }
+            // Always focus the address bar (Ctrl+L), regardless of rail state.
+            focus_address_bar();
             true
         }
         VK_D => {
@@ -3329,6 +3381,19 @@ fn apply_borderless_state(main_hwnd: HWND, borderless: bool, was_borderless: boo
                 ShowWindow(main_hwnd, SW_MAXIMIZE);
             }
         }
+        // Style changes only take effect after a frame recalculation.
+        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+            main_hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                | windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+        );
     }
 }
 
@@ -4120,7 +4185,14 @@ fn draw_owner_toolbar_button(dis: &DRAWITEMSTRUCT, ctl_id: u16) -> bool {
         match ctl_id {
             ID_BTN_BACK => Some(Icon::ArrowLeft),
             ID_BTN_FORWARD => Some(Icon::ArrowRight),
-            ID_BTN_RELOAD => Some(Icon::RotateCw),
+            ID_BTN_RELOAD => {
+                // While the active tab is loading the button's text is "X" (Stop).
+                if text == "X" {
+                    Some(Icon::Stop)
+                } else {
+                    Some(Icon::RotateCw)
+                }
+            }
             ID_BTN_NEW_TAB => Some(Icon::Plus),
             ID_BTN_MENU => Some(Icon::Menu),
             ID_BTN_RAIL_TOGGLE => Some(Icon::Menu),

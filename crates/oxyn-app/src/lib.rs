@@ -190,6 +190,7 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
     let mut cfg = cfg;
     let is_private = cfg.private_window;
     let clear_on_exit = cfg.clear_on_exit;
+    let locale = cfg.locale.clone();
     if is_private {
         cfg.agent_enabled = false;
         cfg.history_enabled = false;
@@ -213,10 +214,27 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
         cef::CefString::from(user_data_dir.to_string_lossy().as_ref())
     };
 
+    // Present a standard Chrome UA and locale so OAuth/SSO providers (Google,
+    // Microsoft, etc.) accept the embedded browser instead of rejecting it as
+    // an unsupported/embedded client.
+    let user_agent = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36",
+        cef::sys::CHROME_VERSION_MAJOR
+    );
+    let is_indonesian = locale.eq_ignore_ascii_case("id");
+    let accept_language = if is_indonesian {
+        "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
+    } else {
+        "en-US,en;q=0.9"
+    };
+    let locale = if is_indonesian { "id-ID" } else { "en-US" };
     let settings = Settings {
         no_sandbox: i32::from(!sandbox_active),
         root_cache_path,
         persist_session_cookies: i32::from(!is_private),
+        user_agent: cef::CefString::from(user_agent.as_str()),
+        accept_language_list: cef::CefString::from(accept_language),
+        locale: cef::CefString::from(locale),
         log_severity: cef::LogSeverity::from(sys::cef_log_severity_t::LOGSEVERITY_WARNING),
         ..Default::default()
     };
@@ -245,8 +263,37 @@ pub fn run_oxyn(main_args: &MainArgs, sandbox_info: *mut u8) -> Result<(), Strin
     crash::end_session();
 
     if !is_private && clear_on_exit {
-        let _ = std::fs::remove_file(config::history_path());
-        for sub in ["Cache", "Code Cache", "GPUCache", "Default\\Cache", "Default\\Code Cache", "Default\\Network"] {
+        // Clear browsing data comprehensively: history, saved passwords, session
+        // state, cookies/network store, and all web storage/cache directories.
+        for path in [
+            config::history_path(),
+            config::passwords_path(),
+            config::session_path(),
+        ] {
+            let _ = std::fs::remove_file(path);
+        }
+        for sub in [
+            "Cache",
+            "Code Cache",
+            "GPUCache",
+            "DawnCache",
+            "ShaderCache",
+            "GrShaderCache",
+            "Service Worker",
+            "Default\\Cache",
+            "Default\\Code Cache",
+            "Default\\GPUCache",
+            "Default\\Network",
+            "Default\\Session Storage",
+            "Default\\Local Storage",
+            "Default\\IndexedDB",
+            "Default\\Service Worker",
+            "Default\\databases",
+            "Default\\blob_storage",
+            "Default\\File System",
+            "Default\\WebStorage",
+            "Default\\Shared Dictionary",
+        ] {
             let _ = std::fs::remove_dir_all(user_data_dir.join(sub));
         }
     }

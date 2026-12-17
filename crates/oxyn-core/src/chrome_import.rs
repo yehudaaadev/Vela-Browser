@@ -151,6 +151,7 @@ fn walk_bookmark_node(node: &Value, folder: &str, store: &mut BookmarksStore) ->
         let url = node.get("url").and_then(Value::as_str).unwrap_or("").trim();
         let lower = url.to_ascii_lowercase();
         if (lower.starts_with("http://") || lower.starts_with("https://"))
+            && !store.is_bookmarked(url)
             && let Some(title) = node.get("name").and_then(Value::as_str).or(Some(""))
             && store.add_with_folder(url, title, folder).is_some()
         {

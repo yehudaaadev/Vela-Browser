@@ -63,10 +63,15 @@ impl HistoryStore {
             return;
         }
         let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
         if trimmed.is_empty()
-            || trimmed.starts_with("oxyn://")
-            || trimmed.starts_with("about:")
-            || trimmed.starts_with("data:")
+            || lower.starts_with("vela://")
+            || lower.starts_with("oxyn://")
+            || lower.starts_with("about:")
+            || lower.starts_with("data:")
+            || lower.starts_with("javascript:")
+            || lower.starts_with("blob:")
+            || lower.starts_with("file:")
         {
             return;
         }
@@ -140,7 +145,10 @@ mod tests {
         let mut store = HistoryStore::default();
         store.record_at("https://a.example", "Site A", 10_000);
         store.record_at("https://b.example/docs", "Rust Docs", 19_000);
-        store.record_at("oxyn://newtab", "New Tab", 19_500);
+        store.record_at("vela://settings", "Settings", 19_500);
+        store.record_at("vela://newtab", "New Tab", 19_600);
+        store.record_at("OXYN://internal", "Internal", 19_700);
+        store.record_at("DATA:text/html,hi", "Data", 19_800);
 
         assert_eq!(store.entries.len(), 2);
         assert_eq!(store.search("rust").len(), 1);

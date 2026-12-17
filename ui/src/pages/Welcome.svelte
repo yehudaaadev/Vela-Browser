@@ -16,8 +16,10 @@
 
   let { state: s, onReload }: Props = $props();
   let step = $state<1 | 2 | 3>(1);
-  let theme = $state<'system' | 'light' | 'dark'>(s.theme_mode || 'system');
-  let locale = $state<'en' | 'id'>(s.locale === 'id' ? 'id' : 'en');
+  let theme = $state<'system' | 'light' | 'dark'>('system');
+  $effect(() => { theme = s.theme_mode || 'system'; });
+  let locale = $state<'en' | 'id'>('en');
+  $effect(() => { locale = s.locale === 'id' ? 'id' : 'en'; });
   let saving = $state(false);
   let chromeProfiles = $state<ChromeProfile[]>([]);
   let selectedProfileId = $state('');

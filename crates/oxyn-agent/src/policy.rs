@@ -99,12 +99,15 @@ impl DomainPolicy {
 
     pub fn is_domain_trusted(&self, domain: &str) -> bool {
         let n = normalize_domain(domain);
-        !n.is_empty() && self.allowed.contains(&n)
+        !n.is_empty()
+            && domain_in_list(&self.allowed, &n)
+            // An explicit deny always wins, even when a broader parent is trusted.
+            && !domain_in_list(&self.denied, &n)
     }
 
     pub fn is_domain_denied(&self, domain: &str) -> bool {
         let n = normalize_domain(domain);
-        !n.is_empty() && self.denied.contains(&n)
+        !n.is_empty() && domain_in_list(&self.denied, &n)
     }
 
     pub fn allowed_domains(&self) -> Vec<String> {
@@ -138,11 +141,14 @@ impl DomainPolicy {
     }
 
     /// Returns true if a non-expired "Allow once" grant exists for this exact action.
-    pub fn has_valid_allow_once(&mut self, action_key: &str, now: Instant) -> bool {
+    ///
+    /// The grant is consumed on success, so one user consent authorizes at most
+    /// one action (plus one retry) instead of every identical action within the TTL.
+    pub fn take_allow_once(&mut self, action_key: &str, now: Instant) -> bool {
         self.purge_expired_allow_once(now);
         self.allow_once_grants
-            .get(action_key)
-            .is_some_and(|exp| now < *exp)
+            .remove(action_key)
+            .is_some_and(|exp| now < exp)
     }
 
     pub fn purge_expired_allow_once(&mut self, now: Instant) {
@@ -163,12 +169,12 @@ impl DomainPolicy {
             return PermissionDecision::Deny("URL is missing a host".to_string());
         };
         let domain = normalize_domain(host);
-        if self.denied.contains(&domain) {
+        if self.is_domain_denied(&domain) {
             return PermissionDecision::Deny(format!(
                 "Domain '{domain}' is on the user's agent deny list"
             ));
         }
-        if self.allowed.contains(&domain) {
+        if self.is_domain_trusted(&domain) {
             return PermissionDecision::Allow;
         }
         PermissionDecision::RequireConfirmation(format!(
@@ -541,6 +547,13 @@ pub fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Matches a normalized host against a domain list, treating entries as covering
+/// their subdomains (`example.com` matches `login.example.com`, never `notexample.com`).
+fn domain_in_list(list: &HashSet<String>, domain: &str) -> bool {
+    list.iter()
+        .any(|d| domain == d || domain.ends_with(&format!(".{d}")))
+}
+
 /// Sanitizes untrusted page text before it is embedded in a native confirmation dialog.
 ///
 /// A hostile page can put anything in element labels; the dialog must stay a single,
@@ -782,10 +795,35 @@ mod tests {
 
         assert!(policy.allowed_domains().is_empty());
         assert!(!policy.is_domain_trusted("shop.example"));
-        assert!(policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(30)));
-        assert!(!policy.has_valid_allow_once(action_b, t0 + Duration::from_secs(30)));
-        assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(60)));
-        assert!(!policy.has_valid_allow_once(action_a, t0 + Duration::from_secs(61)));
+        assert!(policy.take_allow_once(action_a, t0 + Duration::from_secs(30)));
+        // Grant is consumed: a second identical action must prompt again.
+        assert!(!policy.take_allow_once(action_a, t0 + Duration::from_secs(31)));
+        assert!(!policy.take_allow_once(action_b, t0 + Duration::from_secs(32)));
+        assert!(!policy.take_allow_once(action_a, t0 + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn deny_list_covers_subdomains_and_does_not_match_siblings() {
+        let policy =
+            DomainPolicy::new(Vec::<&str>::new(), ["shop.example", "evil.com"]);
+        assert!(policy.is_domain_denied("shop.example"));
+        assert!(policy.is_domain_denied("checkout.shop.example"));
+        assert!(policy.is_domain_denied("a.b.shop.example"));
+        assert!(!policy.is_domain_denied("notshop.example"));
+        assert!(!policy.is_domain_denied("shop.examplex.com"));
+        assert_eq!(
+            policy.evaluate_navigation("https://pay.shop.example/checkout"),
+            PermissionDecision::Deny(
+                "Domain 'pay.shop.example' is on the user's agent deny list".to_string()
+            )
+        );
+        // Trusting a parent domain covers its subdomains.
+        let mut policy = DomainPolicy::new(["shop.example"], Vec::<&str>::new());
+        assert!(policy.is_domain_trusted("www.shop.example"));
+        assert!(!policy.is_domain_trusted("notshop.example"));
+        policy.deny_domain("www.shop.example");
+        assert!(!policy.is_domain_trusted("www.shop.example"));
+        assert!(policy.is_domain_trusted("api.shop.example"));
     }
 
     #[test]

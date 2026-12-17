@@ -386,7 +386,7 @@ const ID: Strings = {
   agentDesc: 'Server MCP Vela berjalan di localhost (127.0.0.1) dengan autentikasi token lokal dan dialog konfirmasi per domain, tanpa membuka eksekusi JavaScript bebas atau cookie.',
   agentEnable: 'Aktifkan Server Agen',
   agentDisable: 'Nonaktifkan Server Agen',
-  agentCopyToken: 'Salin Token (hapus otomatis 30d)',
+  agentCopyToken: 'Salin Token (hapus otomatis 30 detik)',
   agentPause: 'Jeda Tugas',
   agentResume: 'Lanjutkan Tugas',
   agentStopTask: 'Hentikan Tugas Saat Ini',

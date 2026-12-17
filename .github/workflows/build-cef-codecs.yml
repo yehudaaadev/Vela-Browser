@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       cef_branch:
-        description: "Chromium/CEF branch matching Cargo.toml (e.g. 7103 for Chromium 136 / CEF 158)"
+        description: "Chromium/CEF branch matching Cargo.toml (8127 for Chromium 158.0.8127 / CEF 158)"
         required: true
-        default: "7103"
+        default: "8127"
 
 jobs:
   build-cef-windows-x64:

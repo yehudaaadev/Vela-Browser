@@ -105,8 +105,19 @@ impl BookmarksStore {
         let mut added = 0;
         let lower = html.to_ascii_lowercase();
         let mut cursor = 0;
-        while let Some(rel_start) = lower[cursor..].find("<a ") {
-            let tag_start = cursor + rel_start;
+        while cursor < lower.len() {
+            let Some(rel) = lower[cursor..].find("<a") else {
+                break;
+            };
+            let tag_start = cursor + rel;
+            let after_a = tag_start + 2;
+            let Some(next_byte) = lower.as_bytes().get(after_a) else {
+                break;
+            };
+            if !next_byte.is_ascii_whitespace() && *next_byte != b'>' {
+                cursor = after_a;
+                continue;
+            }
             let Some(rel_end) = lower[tag_start..].find('>') else {
                 break;
             };
@@ -122,12 +133,21 @@ impl BookmarksStore {
             let title_raw = &html[tag_end + 1..tag_end + 1 + rel_close];
             let title = decode_basic_entities(title_raw.trim());
 
-            if let Some(url) = href
-                && (url.starts_with("http://") || url.starts_with("https://"))
-                && !self.is_bookmarked(&url)
-                && self.add(&url, &title).is_some()
-            {
-                added += 1;
+            if let Some(url) = href {
+                let url_lower = url.to_ascii_lowercase();
+                let normalized = if url_lower.starts_with("http://") {
+                    format!("http://{}", &url[7..])
+                } else if url_lower.starts_with("https://") {
+                    format!("https://{}", &url[8..])
+                } else {
+                    String::new()
+                };
+                if !normalized.is_empty()
+                    && !self.is_bookmarked(&normalized)
+                    && self.add(&normalized, &title).is_some()
+                {
+                    added += 1;
+                }
             }
             cursor = tag_end + 1 + rel_close + 4;
         }
@@ -136,18 +156,33 @@ impl BookmarksStore {
 }
 
 fn extract_attr(orig: &str, lower: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=");
-    let pos = lower.find(&needle)?;
-    let rest = orig[pos + needle.len()..].trim_start();
-    if let Some(stripped) = rest.strip_prefix('"') {
-        let end = stripped.find('"')?;
-        Some(decode_basic_entities(&stripped[..end]))
-    } else if let Some(stripped) = rest.strip_prefix('\'') {
-        let end = stripped.find('\'')?;
-        Some(decode_basic_entities(&stripped[..end]))
-    } else {
-        None
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(name) {
+        let pos = search_from + rel;
+        let after = pos + name.len();
+        let before_ok = pos == 0 || lower.as_bytes()[pos - 1].is_ascii_whitespace();
+        let after_ok = after >= lower.len()
+            || !(lower.as_bytes()[after].is_ascii_alphanumeric()
+                || lower.as_bytes()[after] == b'-'
+                || lower.as_bytes()[after] == b'_');
+        if before_ok && after_ok {
+            let rest = orig[after..].trim_start();
+            if let Some(after_eq) = rest.strip_prefix('=') {
+                let rest = after_eq.trim_start();
+                if let Some(stripped) = rest.strip_prefix('"') {
+                    if let Some(end) = stripped.find('"') {
+                        return Some(decode_basic_entities(&stripped[..end]));
+                    }
+                } else if let Some(stripped) = rest.strip_prefix('\'')
+                    && let Some(end) = stripped.find('\'')
+                {
+                    return Some(decode_basic_entities(&stripped[..end]));
+                }
+            }
+        }
+        search_from = pos + name.len();
     }
+    None
 }
 
 fn decode_basic_entities(s: &str) -> String {
@@ -190,6 +225,17 @@ mod tests {
 
         assert!(store.remove_by_url("https://example.com"));
         assert!(!store.is_bookmarked("https://example.com"));
+
+        // Attribute matching must ignore `data-href=`, allow whitespace around
+        // `=`, allow tabs/newlines after `<a`, and accept uppercase schemes.
+        let edge = "<A\nHREF = \"HTTPS://Upper.Example/Path\" data-href=\"https://wrong.example\">Upper</A>\
+                    <a data-href=\"https://wrong2.example\" href='https://ok.example'>Ok</a>";
+        let edge_imported = store.import_netscape_html(edge);
+        assert_eq!(edge_imported, 2);
+        assert!(store.is_bookmarked("https://Upper.Example/Path"));
+        assert!(store.is_bookmarked("https://ok.example"));
+        assert!(!store.is_bookmarked("https://wrong.example"));
+        assert!(!store.is_bookmarked("https://wrong2.example"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { fetchAbout, postApi, type AboutInfo, type BootstrapState, type UpdateStatus } from '../lib/api';
   import { t } from '../lib/i18n';
   import Card from '../components/Card.svelte';
@@ -19,29 +19,34 @@
     updateMsg = 'Checking...';
     await postApi('update/check');
     let attempts = 0;
-    const timer = setInterval(async () => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    timer = setInterval(async () => {
       attempts += 1;
       try {
         const res = await postApi('update/status');
         const st: UpdateStatus = await res.json();
         if (st.checking || (st.idle && attempts < 3)) return;
-        clearInterval(timer);
+        if (timer) clearInterval(timer);
         checking = false;
         if (st.disabled) updateMsg = tr.aboutUpdatesDisabled;
         else if (st.error) updateMsg = `Check failed: ${st.error}`;
         else if (st.update_available) updateMsg = `New version ${st.latest_version} available.`;
         else updateMsg = `Up to date (${st.latest_version ?? info?.oxyn_version ?? ''}).`;
       } catch {
-        clearInterval(timer);
+        if (timer) clearInterval(timer);
         checking = false;
         updateMsg = 'Update check failed.';
       }
       if (attempts >= 20) {
-        clearInterval(timer);
+        if (timer) clearInterval(timer);
         checking = false;
         updateMsg = 'Check timed out.';
       }
     }, 1000);
+
+    onDestroy(() => {
+      if (timer) clearInterval(timer);
+    });
   }
 
   onMount(() => {

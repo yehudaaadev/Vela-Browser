@@ -43,38 +43,147 @@ impl CookiePolicy {
         if same_site(&req_host, &fp_host) {
             return true;
         }
-        is_compatible_auth_or_media(&req_host, &fp_host)
+        is_compatible_auth_or_media(&req, &req_host, &fp_host)
     }
 }
 
-fn is_compatible_auth_or_media(req_host: &str, fp_host: &str) -> bool {
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// Hosts of video/audio streaming CDNs. Media requests (`<video>`/`<audio>`/MSE
+/// segments) from these hosts must never be cancelled by the adblocker, and
+/// their cookies are allowed in the context of a paired streaming site.
+pub fn is_trusted_media_cdn_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    [
+        "googlevideo.com",
+        "ytimg.com",
+        "ggpht.com",
+        "tiktokcdn.com",
+        "tiktokcdn-us.com",
+        "tiktokcdn-eu.com",
+        "tiktokv.com",
+        "ttwstatic.com",
+        "byteoversea.com",
+        "ibytedtos.com",
+        "cdninstagram.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "twimg.com",
+        "licdn.com",
+        "redditmedia.com",
+        "redditstatic.com",
+        "nflxvideo.net",
+        "nflximg.net",
+        "nflxso.net",
+        "dssott.com",
+        "bamgrid.com",
+        "aiv-cdn.net",
+        "media-amazon.com",
+        "ttvnw.net",
+        "jtvnw.net",
+        "twitchcdn.net",
+        "scdn.co",
+        "spotifycdn.com",
+        "vimeocdn.com",
+        "dmcdn.net",
+        "sndcdn.com",
+    ]
+    .iter()
+    .any(|d| host_matches(&host, d))
+}
+
+fn is_compatible_auth_or_media(req: &Url, req_host: &str, fp_host: &str) -> bool {
     let req_reg = registrable_domain(req_host);
     let fp_reg = registrable_domain(fp_host);
 
-    // Federated auth / OAuth endpoints need session cookies across login flows
-    // regardless of which search engine or app initiated the sign-in.
-    if matches!(
-        req_host,
-        "accounts.google.com"
-            | "accounts.youtube.com"
-            | "ogs.google.com"
-            | "login.microsoftonline.com"
-            | "login.live.com"
-            | "appleid.apple.com"
-    ) || matches!(
-        fp_host,
-        "accounts.google.com" | "accounts.youtube.com" | "login.microsoftonline.com"
-    ) {
+    // Federated auth / OAuth / SSO endpoints need session cookies across login
+    // flows regardless of which site initiated the sign-in. Restrict generic
+    // identity providers to auth-looking paths so their social/content pages
+    // remain third-party cookie blocked.
+    if req_host.starts_with("accounts.google.")
+        || matches!(
+            req_host,
+            "accounts.youtube.com"
+                | "ogs.google.com"
+                | "appleid.apple.com"
+                | "idmsa.apple.com"
+                | "login.live.com"
+                | "login.microsoft.com"
+                | "login.microsoftonline.com"
+        )
+        || host_matches(req_host, "microsoftonline.com")
+        || matches!(fp_host, "accounts.youtube.com")
+        || fp_host.starts_with("accounts.google.")
+        || host_matches(fp_host, "microsoftonline.com")
+    {
+        return true;
+    }
+
+    // CAPTCHA / bot-protection widgets embedded in login and checkout forms.
+    if matches!(req_host, "challenges.cloudflare.com" | "hcaptcha.com")
+        || host_matches(req_host, "hcaptcha.com")
+        || matches!(req_host, "recaptcha.net")
+        || host_matches(req_host, "recaptcha.net")
+        || (req_host == "www.google.com" && req.path().starts_with("/recaptcha"))
+    {
+        return true;
+    }
+
+    // Common identity providers (Auth0/Okta/OneLogin/Ping/Cognito and social
+    // login buttons). Only auth paths are exempted on shared social domains.
+    if host_matches(req_host, "auth0.com")
+        || host_matches(req_host, "okta.com")
+        || host_matches(req_host, "okta-emea.com")
+        || host_matches(req_host, "onelogin.com")
+        || host_matches(req_host, "pingidentity.com")
+        || host_matches(req_host, "auth0app.com")
+        || (host_matches(req_host, "amazonaws.com") && req_host.contains("cognito-idp"))
+    {
+        return true;
+    }
+    let path = req.path().to_ascii_lowercase();
+    let auth_path = path.contains("login")
+        || path.contains("signin")
+        || path.contains("sign-in")
+        || path.contains("sign_in")
+        || path.contains("oauth")
+        || path.contains("authorize")
+        || path.contains("/auth")
+        || path.contains("/sso")
+        || path.contains("/saml")
+        || path.contains("/session")
+        || path.contains("/accounts");
+    if auth_path
+        && ["github.com", "gitlab.com", "facebook.com", "x.com", "twitter.com", "discord.com", "linkedin.com"]
+            .iter()
+            .any(|d| host_matches(req_host, d) || host_matches(fp_host, d))
+    {
         return true;
     }
 
     // Video/audio streaming CDNs paired with their first-party platform.
     matches!(
         (fp_reg.as_str(), req_reg.as_str()),
-        ("youtube.com" | "youtu.be" | "youtube-nocookie.com", "googlevideo.com" | "ytimg.com" | "ggpht.com")
-            | ("tiktok.com", "tiktokcdn.com" | "tiktokv.com" | "ttwstatic.com" | "byteoversea.com")
-            | ("instagram.com", "cdninstagram.com" | "fbcdn.net")
+        ("youtube.com" | "youtu.be" | "youtube-nocookie.com",
+            "googlevideo.com" | "ytimg.com" | "ggpht.com" | "googleusercontent.com" | "gstatic.com" | "googleapis.com")
+            | ("tiktok.com",
+                "tiktokcdn.com" | "tiktokcdn-us.com" | "tiktokcdn-eu.com" | "tiktokv.com"
+                    | "ttwstatic.com" | "byteoversea.com" | "ibytedtos.com")
+            | ("instagram.com" | "facebook.com" | "fb.com" | "messenger.com" | "whatsapp.com" | "threads.net",
+                "cdninstagram.com" | "fbcdn.net" | "fbsbx.com" | "whatsapp.net" | "whatsapp.com")
             | ("x.com" | "twitter.com", "twimg.com")
+            | ("linkedin.com", "licdn.com")
+            | ("reddit.com", "redditmedia.com" | "redditstatic.com")
+            | ("netflix.com", "nflxvideo.net" | "nflximg.net" | "nflxso.net")
+            | ("disneyplus.com" | "hotstar.com" | "starplus.com", "dssott.com" | "bamgrid.com" | "disney-plus.net")
+            | ("primevideo.com" | "amazon.com", "aiv-cdn.net" | "media-amazon.com")
+            | ("twitch.tv", "ttvnw.net" | "jtvnw.net" | "twitchcdn.net")
+            | ("spotify.com", "scdn.co" | "spotifycdn.com")
+            | ("vimeo.com", "vimeocdn.com")
+            | ("dailymotion.com", "dmcdn.net")
+            | ("soundcloud.com", "sndcdn.com")
     )
 }
 
@@ -192,6 +301,32 @@ mod tests {
         assert!(policy.is_cookie_allowed(
             "https://v16.tiktokcdn.com/stream.mp4",
             "https://www.tiktok.com/@user/video/1"
+        ));
+        // Modern login flows use Cloudflare Turnstile, Auth0/Okta and social auth paths.
+        assert!(policy.is_cookie_allowed(
+            "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x.js",
+            "https://shop.example.com/login"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://tenant.auth0.com/authorize?client_id=1",
+            "https://app.example.com/login"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://github.com/login/oauth/authorize",
+            "https://app.example.com/login"
+        ));
+        // Non-auth paths on social domains remain blocked as third-party cookies.
+        assert!(!policy.is_cookie_allowed(
+            "https://github.com/someone/repo",
+            "https://app.example.com/"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://video.xx.fbcdn.net/v/t42/xyz.mp4",
+            "https://www.instagram.com/reel/abc"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://rr1---sn.googlevideo.com/videoplayback",
+            "https://www.youtube-nocookie.com/embed/abc"
         ));
     }
 

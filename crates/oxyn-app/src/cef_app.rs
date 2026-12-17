@@ -1,7 +1,10 @@
 use std::{
     cell::RefCell,
-    collections::HashSet,
-    sync::{Arc, OnceLock, RwLock},
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use cef::*;
@@ -164,6 +167,7 @@ fn disable_builtin_password_manager() {
 wrap_client! {
     struct OxynClient {
         tab_id: TabId,
+        popup: bool,
     }
 
     impl Client {
@@ -184,7 +188,7 @@ wrap_client! {
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(OxynLifeSpanHandler::new(self.tab_id))
+            Some(OxynLifeSpanHandler::new(self.tab_id, self.popup))
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
@@ -559,6 +563,20 @@ wrap_resource_request_handler! {
             if res_type == "media" && is_trusted_media_cdn(&req_url) {
                 return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
             }
+            // Playback manifests/segments on trusted CDNs are often mislabeled
+            // as xhr/fetch by MSE players; never cancel those either.
+            if matches!(res_type, "xhr" | "fetch" | "other")
+                && is_trusted_media_cdn(&req_url)
+                && (req_url.contains(".m3u8")
+                    || req_url.contains(".mpd")
+                    || req_url.contains("videoplayback")
+                    || req_url.contains(".mp4")
+                    || req_url.contains(".webm")
+                    || req_url.contains(".m4s")
+                    || req_url.contains("/segment"))
+            {
+                return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
+            }
 
             let source = if !self.source_url.is_empty() {
                 self.source_url.as_str()
@@ -763,6 +781,71 @@ wrap_load_handler! {
             };
             let frame_url = CefString::from(&frame.url()).to_string();
             inject_cosmetic_css(frame, &frame_url);
+
+            // Saved-password autofill works in the main frame and in login
+            // iframes (SPA/multi-step forms re-render after load, so the
+            // injected script observes DOM mutations for a short window).
+            if (frame_url.starts_with("https://") || frame_url.starts_with("http://"))
+                && let Some((user, pass)) = tabs::credentials_for_origin(&frame_url).first()
+                && let Ok(user_json) = serde_json::to_string(user)
+                && let Ok(pass_json) = serde_json::to_string(pass)
+            {
+                    let template = r#"(function(){
+                        if(window.__velaAutofillActive)return;
+                        window.__velaAutofillActive=true;
+                        var u=__USER_JSON__,p=__PASS_JSON__;
+                        var observer=null,timer=null,deadline=Date.now()+20000;
+                        function stop(){window.__velaAutofillActive=false;if(observer){try{observer.disconnect();}catch(_){}}observer=null;if(timer){clearInterval(timer);timer=null;}}
+                        function fill(el,val){
+                            if(!el||el.value||el.disabled||el.readOnly)return false;
+                            try{
+                                var proto=(el.tagName==='TEXTAREA')?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+                                var d=Object.getOwnPropertyDescriptor(proto,'value');
+                                if(d&&d.set)d.set.call(el,val);else el.value=val;
+                                el.dispatchEvent(new Event('input',{bubbles:true}));
+                                el.dispatchEvent(new Event('change',{bubbles:true}));
+                                return true;
+                            }catch(_){return false;}
+                        }
+                        function pickPassword(){
+                            var list=document.querySelectorAll('input[type="password"]:not([disabled]):not([readonly])');
+                            var fallback=null;
+                            for(var i=0;i<list.length;i++){
+                                var el=list[i];
+                                if(el.getClientRects().length){return el;}
+                                if(!fallback)fallback=el;
+                            }
+                            return fallback;
+                        }
+                        function tryFill(){
+                            if(Date.now()>deadline){stop();return;}
+                            var pw=pickPassword();
+                            if(pw&&pw.value){stop();return;}
+                            var em=document.querySelector('input[type="email"]:not([disabled]):not([readonly]),input[autocomplete*="username"]:not([disabled]):not([readonly]),input[name*="user" i]:not([type="hidden"]):not([disabled]),input[name*="email" i]:not([type="hidden"]):not([disabled]),input[name*="login" i]:not([type="hidden"]):not([disabled])');
+                            var looksLogin=/login|signin|sign-in|auth|account|sso|oauth/i.test(location.pathname+location.hostname);
+                            if(em&&(pw||looksLogin)){fill(em,u);}
+                            if(pw){fill(pw,p);if(pw.value){stop();}}
+                        }
+                        function boot(){
+                            tryFill();
+                            if(!window.__velaAutofillActive)return;
+                            try{
+                                observer=new MutationObserver(function(){tryFill();});
+                                observer.observe(document.documentElement||document,{childList:true,subtree:true});
+                            }catch(_){}
+                            timer=setInterval(tryFill,500);
+                        }
+                        if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',boot,{once:true});}
+                        else{boot();}
+                    })();"#;
+                    let js = template
+                        .replace("__USER_JSON__", &user_json)
+                        .replace("__PASS_JSON__", &pass_json);
+                    let cef_js = CefString::from(js.as_str());
+                    let script_url = CefString::from("vela://autofill");
+                    frame.execute_java_script(Some(&cef_js), Some(&script_url), 0);
+            }
+
             if frame.is_main() == 0 {
                 return;
             }
@@ -772,26 +855,6 @@ wrap_load_handler! {
                 let js = CefString::from(format!("window.scrollTo(0, {scroll_y});").as_str());
                 let script_url = CefString::from("vela://restore-scroll");
                 frame.execute_java_script(Some(&js), Some(&script_url), 0);
-            }
-            if frame_url.starts_with("https://") || frame_url.starts_with("http://") {
-                let creds = tabs::credentials_for_origin(&frame_url);
-                if let Some((user, pass)) = creds.first()
-                    && let Ok(user_json) = serde_json::to_string(user)
-                    && let Ok(pass_json) = serde_json::to_string(pass)
-                {
-                    let js = format!(
-                        "(function(){{\
-                         var u={user_json},p={pass_json};\
-                         var pw=document.querySelector('input[type=\"password\"]:not([disabled])');\
-                         var em=document.querySelector('input[type=\"email\"]:not([disabled]),input[autocomplete*=\"username\"]:not([disabled]),input[name*=\"user\" i]:not([type=\"hidden\"]):not([disabled]),input[name*=\"email\" i]:not([type=\"hidden\"]):not([disabled]),input[name*=\"login\" i]:not([type=\"hidden\"]):not([disabled])');\
-                         function fill(el,val){{if(!el||el.value)return;var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,val);else el.value=val;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));}}\
-                         fill(em,u);fill(pw,p);\
-                         }})();"
-                    );
-                    let cef_js = CefString::from(js.as_str());
-                    let script_url = CefString::from("vela://autofill");
-                    frame.execute_java_script(Some(&cef_js), Some(&script_url), 0);
-                }
             }
         }
 
@@ -812,9 +875,14 @@ wrap_load_handler! {
             let Some(frame) = frame else {
                 return;
             };
-            if frame.is_main() != 0
-                && let Some((http_url, host)) = tabs::take_pending_http_upgrade(self.tab_id)
-            {
+            // Only show a friendly error page for the main frame; sub-frame
+            // errors (e.g. a broken ad iframe) should not replace the iframe
+            // content with a full-page error.
+            if frame.is_main() == 0 {
+                return;
+            }
+
+            if let Some((http_url, host)) = tabs::take_pending_http_upgrade(self.tab_id) {
                 let warn_url = format!(
                     "vela://https-warning?url={}&host={}",
                     percent_encode_component(&http_url),
@@ -827,6 +895,10 @@ wrap_load_handler! {
 
             let error_text = error_text.map(CefString::to_string).unwrap_or_default();
             let failed_url = failed_url.map(CefString::to_string).unwrap_or_default();
+            if failed_url.is_empty() {
+                // No URL available (e.g. about:blank navigation failure); do nothing.
+                return;
+            }
             let html = format!(
                 "<html><body style='font-family:Segoe UI,sans-serif;background:#14171c;color:#e6edf3;padding:32px;'>\
                 <h2>Failed to load page</h2>\
@@ -857,9 +929,58 @@ wrap_task! {
     }
 }
 
+/// Synthetic ids for OAuth/SSO popup windows. They live in a separate range so
+/// they can never collide with `TabManager` tab ids.
+static NEXT_POPUP_ID: AtomicU32 = AtomicU32::new(0x8000_0000);
+
+thread_local! {
+    static POPUP_BROWSERS: RefCell<HashMap<u64, Browser>> = RefCell::new(HashMap::new());
+}
+
+fn allocate_popup_id() -> TabId {
+    TabId(NEXT_POPUP_ID.fetch_add(1, Ordering::Relaxed))
+}
+
+fn track_popup_browser(browser: &Browser) {
+    let id = browser.identifier() as u64;
+    POPUP_BROWSERS.with(|m| {
+        m.borrow_mut().insert(id, browser.clone());
+    });
+}
+
+fn untrack_popup_browser(browser: Option<&mut Browser>) {
+    if let Some(b) = browser {
+        let id = b.identifier() as u64;
+        POPUP_BROWSERS.with(|m| {
+            m.borrow_mut().remove(&id);
+        });
+    } else {
+        POPUP_BROWSERS.with(|m| m.borrow_mut().clear());
+    }
+}
+
+/// Requests all open native popups (OAuth/SSO windows) to close when the main
+/// window exits. Returns `true` when every popup accepted the close request.
+pub fn close_all_popups() -> bool {
+    let browsers: Vec<Browser> = POPUP_BROWSERS.with(|m| {
+        let borrowed = m.borrow();
+        borrowed.values().cloned().collect()
+    });
+    let mut all_ready = true;
+    for browser in browsers {
+        if let Some(host) = browser.host()
+            && host.try_close_browser() == 0
+        {
+            all_ready = false;
+        }
+    }
+    all_ready
+}
+
 wrap_life_span_handler! {
     struct OxynLifeSpanHandler {
         tab_id: TabId,
+        popup: bool,
     }
 
     impl LifeSpanHandler {
@@ -877,6 +998,12 @@ wrap_life_span_handler! {
                     h.window_handle().0.cast()
                 })
                 .unwrap_or(std::ptr::null_mut());
+            if self.popup {
+                // Native popup window (OAuth/SSO). Do not attach it to any tab
+                // runtime; it owns its own top-level window and opener relationship.
+                track_popup_browser(&browser);
+                return;
+            }
             tabs::attach_browser(self.tab_id, browser, child_hwnd);
         }
 
@@ -891,7 +1018,7 @@ wrap_life_span_handler! {
             _user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
+            client: Option<&mut Option<Client>>,
             _settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
@@ -910,12 +1037,17 @@ wrap_life_span_handler! {
             }
             // Preserve native popup windows for OAuth/SSO flows (`window.opener`)
             // when the page explicitly requests `WindowOpenDisposition::NEW_POPUP`.
+            // Give the popup a dedicated client so its lifecycle handlers never
+            // overwrite the opener tab's browser/HWND.
             if target_disposition == WindowOpenDisposition::NEW_POPUP
                 && (url.is_empty()
                     || lower.starts_with("https://")
                     || lower.starts_with("http://")
                     || lower == "about:blank")
             {
+                if let Some(slot) = client {
+                    *slot = Some(OxynClient::new(allocate_popup_id(), true));
+                }
                 return 0;
             }
             if !url.is_empty() {
@@ -929,11 +1061,19 @@ wrap_life_span_handler! {
 
         fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            if self.popup {
+                // Let CEF destroy the standalone popup window.
+                return 1;
+            }
             tabs::handle_do_close(self.tab_id, browser)
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
+            if self.popup {
+                untrack_popup_browser(browser);
+                return;
+            }
             tabs::handle_browser_closed(self.tab_id);
         }
     }
@@ -948,7 +1088,7 @@ pub fn create_browser_for_tab(tab_id: TabId, parent_hwnd: HWND, bounds: &Rect, u
     .set_as_child(parent_handle, bounds);
 
     let settings = BrowserSettings::default();
-    let mut client = OxynClient::new(tab_id);
+    let mut client = OxynClient::new(tab_id, false);
     let cef_url = CefString::from(url);
 
     browser_host_create_browser(
@@ -1414,21 +1554,10 @@ fn is_trusted_media_cdn(raw_url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw_url) else {
         return false;
     };
-    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+    let Some(host) = parsed.host_str() else {
         return false;
     };
-    [
-        "googlevideo.com",
-        "tiktokcdn.com",
-        "tiktokv.com",
-        "ttwstatic.com",
-        "byteoversea.com",
-        "cdninstagram.com",
-        "fbcdn.net",
-        "twimg.com",
-    ]
-    .iter()
-    .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    oxyn_core::privacy::is_trusted_media_cdn_host(host)
 }
 
 fn same_origin_url(a: &str, b: &str) -> bool {

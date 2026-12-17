@@ -13,7 +13,8 @@
   }
 
   let { state: s, initialQuery = '', onReload }: Props = $props();
-  let query = $state(initialQuery);
+  let query = $state('');
+  $effect(() => { query = initialQuery; });
   let enabled = $state(true);
   let items = $state<HistoryItem[]>([]);
   const tr = $derived(t(s.locale));

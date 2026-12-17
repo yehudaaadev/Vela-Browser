@@ -272,7 +272,10 @@ impl SharedAgentContext {
                 Err(reason)
             }
             PermissionDecision::RequireConfirmation(prompt) => {
-                let action_key = format!("navigate:{domain}:{url}");
+                // Bind the grant to the tab so a consent on one tab can't
+                // silently reuse for an identical navigation on another tab.
+                let tab_scope = tab_id.map(|id| format!("{id}:")).unwrap_or_default();
+                let action_key = format!("navigate:{tab_scope}{domain}:{url}");
                 self.resolve_confirmation(
                     tool,
                     tab_id,
@@ -299,7 +302,7 @@ impl SharedAgentContext {
         if self
             .policy
             .write()
-            .is_ok_and(|mut p| p.has_valid_allow_once(action_key, now))
+            .is_ok_and(|mut p| p.take_allow_once(action_key, now))
         {
             self.audit
                 .record(tool, tab_id, domain, "allow_once_cached", true);
@@ -498,6 +501,13 @@ impl OxynMcpService {
         let tab_id = params.tab_id;
         let res = tokio::task::spawn_blocking(move || {
             let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard(
+                "tabs.close",
+                Some(tab_id),
+                &domain,
+                &tab_id.to_string(),
+                "close tab",
+            )?;
             let out = ctx.bridge.close_tab(tab_id);
             ctx.audit.record(
                 "tabs.close",
@@ -531,6 +541,13 @@ impl OxynMcpService {
         let tab_id = params.tab_id;
         let res = tokio::task::spawn_blocking(move || {
             let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard(
+                "tabs.switch",
+                Some(tab_id),
+                &domain,
+                &tab_id.to_string(),
+                "switch tab",
+            )?;
             let out = ctx.bridge.switch_tab(tab_id);
             ctx.audit.record(
                 "tabs.switch",
@@ -593,6 +610,13 @@ impl OxynMcpService {
         let timeout_ms = params.timeout_ms.unwrap_or(15_000).clamp(100, 60_000);
         let res = tokio::task::spawn_blocking(move || {
             let domain = tab_domain(&*ctx.bridge, tab_id);
+            ctx.check_task_guard(
+                "tabs.wait_for_load",
+                Some(tab_id),
+                &domain,
+                &tab_id.to_string(),
+                "wait for load",
+            )?;
             let out = ctx.bridge.wait_for_load(tab_id, timeout_ms);
             ctx.audit
                 .record("tabs.wait_for_load", Some(tab_id), &domain, "wait_for_load", out.is_ok());
@@ -693,8 +717,9 @@ impl OxynMcpService {
                         meta.tag,
                         sanitize_dialog_text(&meta.label)
                     );
+                    // Key binds tab + element; page labels are untrusted and unstable.
                     let action_key =
-                        format!("click:{domain}:{element_id}:{}:{}", meta.tag, meta.label);
+                        format!("click:{tab_id}:{domain}:{element_id}:{}", meta.tag);
                     ctx.resolve_confirmation(
                         "page.click",
                         Some(tab_id),
@@ -762,10 +787,9 @@ impl OxynMcpService {
                         meta.input_type,
                         sanitize_dialog_text(&meta.label)
                     );
-                    let action_key = format!(
-                        "type:{domain}:{element_id}:{}:{}",
-                        meta.input_type, meta.label
-                    );
+                    // Key binds tab + element + input type; page labels are untrusted.
+                    let action_key =
+                        format!("type:{tab_id}:{domain}:{element_id}:{}", meta.input_type);
                     ctx.resolve_confirmation(
                         "page.type",
                         Some(tab_id),

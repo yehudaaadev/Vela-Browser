@@ -3,7 +3,7 @@ use std::{cell::Cell, sync::Arc};
 use cef::*;
 #[cfg(test)]
 use oxyn_core::downloads::DownloadStatus;
-use oxyn_core::{history::HistoryRange, permissions::PermissionKind};
+use oxyn_core::history::HistoryRange;
 
 use crate::{tabs, update};
 
@@ -95,13 +95,20 @@ pub fn is_internal_oxyn_url(url: &str) -> bool {
 ///   embed/fetch internal pages (defence in depth with `on_before_browse`).
 /// * Sub-frames may only load `vela://api/` (used by internal pages), never page HTML.
 fn may_serve_oxyn(referrer: &str, is_main_frame: bool, url: &str) -> bool {
-    if !referrer.is_empty() && !is_internal_oxyn_url(referrer) {
+    let has_vela_referrer = !referrer.is_empty() && is_internal_oxyn_url(referrer);
+    if !referrer.is_empty() && !has_vela_referrer {
         return false;
     }
-    if !is_main_frame && !url.to_ascii_lowercase().starts_with("vela://api/") {
+    if is_main_frame {
+        // Typed/bookmarked navigation to an internal page has no referrer.
+        return true;
+    }
+    // Sub-resource/sub-frame requests without a vela:// referrer come from a
+    // no-referrer web page and must never reach the privileged API.
+    if !has_vela_referrer {
         return false;
     }
-    true
+    url.to_ascii_lowercase().starts_with("vela://api/")
 }
 
 /// Internal pages are short. Reject absurd URLs before parsing query parameters.
@@ -149,13 +156,10 @@ wrap_scheme_handler_factory! {
                 };
                 route_oxyn_request(&url, is_post, &body_bytes)
             };
+            // Never emit a wildcard CORS origin for the privileged API: only the
+            // exact vela:// origin of the referencing internal page is allowed.
             let allow_origin = if is_api {
-                let from_ref = oxyn_origin_from_referrer(&referrer);
-                if from_ref.is_empty() {
-                    "*".to_string()
-                } else {
-                    from_ref
-                }
+                oxyn_origin_from_referrer(&referrer)
             } else {
                 String::new()
             };
@@ -254,6 +258,9 @@ wrap_resource_handler! {
                     let acao_name = CefString::from("Access-Control-Allow-Origin");
                     let acao_val = CefString::from(self.allow_origin.as_str());
                     resp.set_header_by_name(Some(&acao_name), Some(&acao_val), 1);
+                    let vary_name = CefString::from("Vary");
+                    let vary_val = CefString::from("Origin");
+                    resp.set_header_by_name(Some(&vary_name), Some(&vary_val), 1);
                     let acam_name = CefString::from("Access-Control-Allow-Methods");
                     let acam_val = CefString::from("POST, GET, OPTIONS");
                     resp.set_header_by_name(Some(&acam_name), Some(&acam_val), 1);
@@ -568,26 +575,31 @@ fn route_oxyn_request(
             (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/settings/set" => {
-            if let (Some(k), Some(v)) = (
+            match (
                 query_param(query_raw, "key"),
                 query_param(query_raw, "value"),
             ) {
-                tabs::apply_setting_api(k, v);
+                (Some(k), Some(v)) if !k.is_empty() => match tabs::apply_setting_api(k, v) {
+                    Ok(()) => (200, "application/json", "{\"ok\":true}".to_string()),
+                    Err(err) => api_error(400, &err),
+                },
+                _ => api_error(400, "missing key or value"),
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
         }
-        "api/settings/reset" => {
-            if let Some(sec) = query_param(query_raw, "section") {
+        "api/settings/reset" => match query_param(query_raw, "section") {
+            Some(sec) if !sec.is_empty() => {
                 tabs::reset_settings_section_api(sec);
+                (200, "application/json", "{\"ok\":true}".to_string())
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
-        }
-        "api/agent/action" => {
-            if let Some(op) = query_param(query_raw, "op") {
+            _ => api_error(400, "missing section"),
+        },
+        "api/agent/action" => match query_param(query_raw, "op") {
+            Some(op) if !op.is_empty() => {
                 tabs::agent_action_api(op);
+                (200, "application/json", "{\"ok\":true}".to_string())
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
-        }
+            _ => api_error(400, "missing op"),
+        },
         "api/default-browser/register" => {
             tabs::register_default_browser_api();
             (200, "application/json", "{\"ok\":true}".to_string())
@@ -596,12 +608,13 @@ fn route_oxyn_request(
             tabs::unregister_default_browser_api();
             (200, "application/json", "{\"ok\":true}".to_string())
         }
-        "api/https/bypass" => {
-            if let Some(host) = query_param(query_raw, "host") {
+        "api/https/bypass" => match query_param(query_raw, "host") {
+            Some(host) if !host.is_empty() => {
                 tabs::allow_http_for_session(&host);
+                (200, "application/json", "{\"ok\":true}".to_string())
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
-        }
+            _ => api_error(400, "missing host"),
+        },
         "api/privacy/clear" => {
             tabs::clear_browsing_data();
             (200, "application/json", "{\"ok\":true}".to_string())
@@ -630,7 +643,7 @@ fn route_oxyn_request(
             }
             (200, "application/json", serde_json::json!({ "entries": entries }).to_string())
         }
-        "api/permissions/revoke" => {
+        "api/permissions/revoke" | "api/permissions/remove" => {
             let origin = query_param(query_raw, "origin").unwrap_or_default();
             let kind = match query_param(query_raw, "kind").as_deref() {
                 Some("camera") => Some(oxyn_core::permissions::PermissionKind::Camera),
@@ -639,12 +652,14 @@ fn route_oxyn_request(
                 Some("notifications") => Some(oxyn_core::permissions::PermissionKind::Notifications),
                 _ => None,
             };
-            if !origin.is_empty()
-                && let Some(k) = kind
-            {
-                tabs::remove_permission(&origin, k);
+            match (origin.is_empty(), kind) {
+                (false, Some(k)) => {
+                    tabs::remove_permission(&origin, k);
+                    (200, "application/json", "{\"ok\":true}".to_string())
+                }
+                (true, _) => api_error(400, "missing origin"),
+                (_, None) => api_error(400, "invalid kind"),
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/permissions/clear" => {
             tabs::clear_all_permissions();
@@ -666,12 +681,19 @@ fn route_oxyn_request(
         }
         "api/passwords/delete" => {
             let id = query_param(query_raw, "id").unwrap_or_default();
-            let ok = !id.is_empty() && tabs::passwords_delete_api(id);
-            (200, "application/json", serde_json::json!({ "ok": ok }).to_string())
+            if id.is_empty() {
+                api_error(400, "missing id")
+            } else {
+                let ok = tabs::passwords_delete_api(id);
+                (200, "application/json", serde_json::json!({ "ok": ok }).to_string())
+            }
         }
         "api/passwords/reveal" => {
             let parsed: serde_json::Value = serde_json::from_slice(post_body).unwrap_or_default();
             let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if id.is_empty() {
+                return api_error(400, "missing id");
+            }
             match tabs::passwords_reveal_api(id) {
                 Ok(Some(pw)) => (200, "application/json", serde_json::json!({ "ok": true, "password": pw }).to_string()),
                 Ok(None) => (404, "application/json", "{\"ok\":false,\"error\":\"not found\"}".to_string()),
@@ -686,10 +708,13 @@ fn route_oxyn_request(
             }
         }
         "api/bookmarks/remove" => {
-            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u64>().ok()) {
-                tabs::remove_bookmark_by_id(id);
+            match query_param(query_raw, "id").and_then(|v| v.parse::<u64>().ok()) {
+                Some(id) => {
+                    tabs::remove_bookmark_by_id(id);
+                    (200, "application/json", "{\"ok\":true}".to_string())
+                }
+                None => api_error(400, "invalid id"),
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/bookmarks/import" => {
             let html = String::from_utf8_lossy(post_body);
@@ -706,45 +731,43 @@ fn route_oxyn_request(
             let removed = tabs::clear_history(range);
             (200, "application/json", format!("{{\"ok\":true,\"removed\":{removed}}}"))
         }
-        "api/history/toggle" => {
-            let enabled = query_param(query_raw, "enabled").as_deref() == Some("true");
-            tabs::set_history_enabled(enabled);
-            (200, "application/json", "{\"ok\":true}".to_string())
-        }
-        "api/downloads/cancel" => {
-            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
-                tabs::cancel_download(id);
+        "api/history/toggle" => match query_param(query_raw, "enabled").as_deref() {
+            Some("true") => {
+                tabs::set_history_enabled(true);
+                (200, "application/json", "{\"ok\":true}".to_string())
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
+            Some("false") => {
+                tabs::set_history_enabled(false);
+                (200, "application/json", "{\"ok\":true}".to_string())
+            }
+            _ => api_error(400, "enabled must be true or false"),
+        },
+        "api/downloads/cancel" => {
+            match query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                Some(id) => {
+                    tabs::cancel_download(id);
+                    (200, "application/json", "{\"ok\":true}".to_string())
+                }
+                None => api_error(400, "invalid id"),
+            }
         }
         "api/downloads/open" => {
-            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
-                tabs::open_download_file(id);
+            match query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                Some(id) => {
+                    tabs::open_download_file(id);
+                    (200, "application/json", "{\"ok\":true}".to_string())
+                }
+                None => api_error(400, "invalid id"),
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/downloads/folder" => {
-            if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
-                tabs::open_download_folder(id);
-            }
-            (200, "application/json", "{\"ok\":true}".to_string())
-        }
-        "api/permissions/remove" => {
-            if let (Some(origin), Some(kind_str)) =
-                (query_param(query_raw, "origin"), query_param(query_raw, "kind"))
-            {
-                let kind = match kind_str.as_str() {
-                    "camera" => Some(PermissionKind::Camera),
-                    "microphone" => Some(PermissionKind::Microphone),
-                    "geolocation" => Some(PermissionKind::Geolocation),
-                    "notifications" => Some(PermissionKind::Notifications),
-                    _ => None,
-                };
-                if let Some(k) = kind {
-                    tabs::remove_permission(&origin, k);
+            match query_param(query_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                Some(id) => {
+                    tabs::open_download_folder(id);
+                    (200, "application/json", "{\"ok\":true}".to_string())
                 }
+                None => api_error(400, "invalid id"),
             }
-            (200, "application/json", "{\"ok\":true}".to_string())
         }
         "api/update/check" => {
             let started = update::start_check();
@@ -757,12 +780,21 @@ fn route_oxyn_request(
         "api/update/status" => {
             (200, "application/json", update::status().to_string())
         }
+        _ if path.starts_with("api/") => api_error(404, "unknown api route"),
         _ => (
             404,
             "text/html",
             render_placeholder_html(is_dark, "Not Found", "Unknown internal Vela page."),
         ),
     }
+}
+
+fn api_error(status: i32, message: &str) -> (i32, &'static str, String) {
+    (
+        status,
+        "application/json",
+        serde_json::json!({ "ok": false, "error": message }).to_string(),
+    )
 }
 
 fn query_param(query: &str, key: &str) -> Option<String> {
@@ -1065,10 +1097,10 @@ fn render_settings_html(is_dark: bool, locale_code: &str) -> String {
     for (origin, map) in perms.entries {
         for (kind, dec) in map {
             let kind_key = match kind {
-                PermissionKind::Camera => "camera",
-                PermissionKind::Microphone => "microphone",
-                PermissionKind::Geolocation => "geolocation",
-                PermissionKind::Notifications => "notifications",
+                oxyn_core::permissions::PermissionKind::Camera => "camera",
+                oxyn_core::permissions::PermissionKind::Microphone => "microphone",
+                oxyn_core::permissions::PermissionKind::Geolocation => "geolocation",
+                oxyn_core::permissions::PermissionKind::Notifications => "notifications",
             };
             perm_rows.push_str(&format!(
                 "<div class=\"row\"><div><code>{}</code> · {} ({:?})</div>\
@@ -1350,8 +1382,21 @@ mod tests {
         let (status, _, _) = route_oxyn_request("vela://api/downloads/cancel?id=1", true, b"");
         assert_eq!(status, 200);
 
-        let (status, _, _) = route_oxyn_request("vela://api/does-not-exist", true, b"");
+        let (status, mime, _) = route_oxyn_request("vela://api/does-not-exist", true, b"");
         assert_eq!(status, 404);
+        assert_eq!(mime, "application/json");
+
+        // Missing/invalid parameters must not report success.
+        let (status, _, body) =
+            route_oxyn_request("vela://api/settings/set", true, b"");
+        assert_eq!(status, 400);
+        assert!(body.contains("missing key"));
+        let (status, _, _) =
+            route_oxyn_request("vela://api/bookmarks/remove?id=abc", true, b"");
+        assert_eq!(status, 400);
+        let (status, _, _) =
+            route_oxyn_request("vela://api/permissions/revoke?origin=a&kind=bogus", true, b"");
+        assert_eq!(status, 400);
 
         let too_long = format!("vela://history?q={}", "a".repeat(MAX_INTERNAL_URL_LEN));
         let (status, _, _) = route_oxyn_request(&too_long, false, b"");
@@ -1365,6 +1410,10 @@ mod tests {
         assert!(!may_serve_oxyn("https://evil.example/", false, "vela://api/privacy/clear"));
         // Typed navigation has no referrer.
         assert!(may_serve_oxyn("", true, "vela://newtab"));
+        // Sub-resource calls with no referrer (e.g. a web page with no-referrer
+        // policy) must be rejected.
+        assert!(!may_serve_oxyn("", false, "vela://api/history"));
+        assert!(!may_serve_oxyn("", false, "vela://api/privacy/clear"));
         // Internal pages may use the api from a subframe, but not render page HTML.
         assert!(may_serve_oxyn("vela://bookmarks", false, "vela://api/bookmarks/remove"));
         assert!(!may_serve_oxyn("vela://bookmarks", false, "vela://settings"));

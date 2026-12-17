@@ -131,6 +131,7 @@ pub struct BrowserState {
     pub favicon_cache: HashMap<String, FaviconBitmap>,
     pub unclean_exit_detected: bool,
     pub pending_restore_tabs: Vec<SessionTab>,
+    pub pending_restore_active_index: usize,
     pub next_pdf_download_id: u32,
     pub https_first: HttpsFirstPolicy,
     pub pending_http_upgrade: HashMap<TabId, (String, String)>,
@@ -194,6 +195,7 @@ impl Default for BrowserState {
             favicon_cache: HashMap::new(),
             unclean_exit_detected: false,
             pending_restore_tabs: Vec::new(),
+            pending_restore_active_index: 0,
             next_pdf_download_id: 900_000,
             https_first: HttpsFirstPolicy::new(true),
             pending_http_upgrade: HashMap::new(),
@@ -379,57 +381,81 @@ pub fn recent_audit_entries(limit: usize) -> Vec<String> {
     AuditLogger::new(config::audit_log_path()).read_recent(limit)
 }
 
-pub fn apply_setting_api(key: String, value: String) {
-    dispatch_to_ui_wait(move || {
+fn parse_bool_setting(value: &str) -> Result<bool, String> {
+    match value {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err("expected true or false".to_string()),
+    }
+}
+
+pub fn apply_setting_api(key: String, value: String) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    dispatch_to_ui(move || {
         let mut theme_changed = false;
         let mut net_changed = false;
-        with_state_mut(|s| {
+        let mut adblock_changed = false;
+        let mut cookie_changed = false;
+        let result = with_state_mut(|s| -> Result<(), String> {
             match key.as_str() {
                 "theme" => {
-                    s.config.theme = crate::theme::ThemeMode::parse(&value);
+                    let parsed = crate::theme::ThemeMode::parse(&value);
+                    s.config.theme = parsed;
                     theme_changed = true;
                 }
                 "locale" => {
+                    if !matches!(value.as_str(), "en" | "id") {
+                        return Err("unsupported locale".to_string());
+                    }
                     s.config.locale = crate::i18n::Locale::parse(&value).as_str().to_string();
                 }
                 "search_engine" => {
-                    if value.starts_with("https://") && value.contains("{query}") {
-                        s.config.search_engine_template = value;
+                    let trimmed = value.trim();
+                    if !(trimmed.starts_with("https://") && trimmed.contains("{query}")) {
+                        return Err("search engine template must be an https URL containing {query}".to_string());
                     }
+                    s.config.search_engine_template = trimmed.to_string();
                 }
                 "adblock_enabled" => {
-                    s.config.adblock_enabled = value == "true" || value == "1";
+                    let on = parse_bool_setting(&value)?;
+                    s.config.adblock_enabled = on;
+                    adblock_changed = true;
                 }
                 "https_first" => {
-                    let on = value == "true" || value == "1";
+                    let on = parse_bool_setting(&value)?;
                     s.config.https_first = on;
                     s.https_first = HttpsFirstPolicy::new(on);
                 }
                 "block_third_party_cookies" => {
-                    s.config.block_third_party_cookies = value == "true" || value == "1";
+                    let on = parse_bool_setting(&value)?;
+                    s.config.block_third_party_cookies = on;
+                    cookie_changed = true;
                 }
                 "clear_on_exit" => {
-                    s.config.clear_on_exit = value == "true" || value == "1";
+                    s.config.clear_on_exit = parse_bool_setting(&value)?;
                 }
                 "history_enabled" => {
-                    let on = value == "true" || value == "1";
+                    let on = parse_bool_setting(&value)?;
                     s.config.history_enabled = on;
                     s.history.enabled = on && !s.config.private_window;
                 }
                 "sleep_timeout_secs" => {
-                    if let Ok(secs) = value.parse::<u64>() {
-                        let clamped = secs.clamp(30, 86_400);
-                        s.config.sleep_timeout_secs = clamped;
-                        s.manager.set_sleep_timeout(Duration::from_secs(clamped));
-                    }
+                    let secs = value
+                        .parse::<u64>()
+                        .map_err(|_| "invalid sleep timeout".to_string())?;
+                    // 0 explicitly disables tab sleeping; other values are clamped.
+                    let clamped = if secs == 0 { 0 } else { secs.clamp(30, 86_400) };
+                    s.config.sleep_timeout_secs = clamped;
+                    s.manager.set_sleep_timeout(Duration::from_secs(clamped));
                 }
                 "memory_pressure_sleep_pct" => {
-                    if let Ok(pct) = value.parse::<u32>() {
-                        s.config.memory_pressure_sleep_pct = pct.min(99);
-                    }
+                    let pct = value
+                        .parse::<u32>()
+                        .map_err(|_| "invalid memory pressure threshold".to_string())?;
+                    s.config.memory_pressure_sleep_pct = pct.min(99);
                 }
                 "auto_update_notify" => {
-                    s.config.auto_update_notify = value == "true" || value == "1";
+                    s.config.auto_update_notify = parse_bool_setting(&value)?;
                 }
                 "doh_provider" => {
                     s.config.doh_provider = config::normalize_doh_provider(&value);
@@ -444,12 +470,32 @@ pub fn apply_setting_api(key: String, value: String) {
                     net_changed = true;
                 }
                 "password_manager_enabled" => {
-                    s.config.password_manager_enabled = value == "true" || value == "1";
+                    s.config.password_manager_enabled = parse_bool_setting(&value)?;
                 }
-                _ => {}
+                _ => return Err("unknown setting".to_string()),
             }
             save_config_if_allowed(&s.config);
+            Ok(())
         });
+        if result.is_ok() {
+            if adblock_changed
+                && let Some(lock) = cef_app::adblock_engine()
+                && let Ok(mut engine) = lock.write()
+            {
+                let on = with_state(|s| s.config.adblock_enabled);
+                engine.set_enabled(on);
+            }
+            if cookie_changed {
+                let (block, exceptions) = with_state(|s| {
+                    (
+                        s.config.block_third_party_cookies,
+                        s.config.cookie_exceptions.clone(),
+                    )
+                });
+                cef_app::init_cookie_policy(block, exceptions);
+            }
+        }
+        let _ = tx.send(result);
         sync_shared_ui_snapshot();
         if theme_changed {
             window::refresh_theme_ui();
@@ -458,6 +504,8 @@ pub fn apply_setting_api(key: String, value: String) {
             sync_network_privacy_prefs();
         }
     });
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
 }
 
 pub fn reset_settings_section_api(section: String) {
@@ -465,6 +513,8 @@ pub fn reset_settings_section_api(section: String) {
         let def = config::PersistedConfig::default();
         let mut theme_changed = false;
         let mut net_changed = false;
+        let mut adblock_changed = false;
+        let mut cookie_changed = false;
         with_state_mut(|s| {
             match section.as_str() {
                 "general" => {
@@ -476,6 +526,7 @@ pub fn reset_settings_section_api(section: String) {
                     s.config.https_first = def.https_first;
                     s.https_first = HttpsFirstPolicy::new(def.https_first);
                     s.config.block_third_party_cookies = def.block_third_party_cookies;
+                    s.config.cookie_exceptions = def.cookie_exceptions.clone();
                     s.config.clear_on_exit = def.clear_on_exit;
                     s.config.history_enabled = def.history_enabled;
                     s.history.enabled = def.history_enabled && !s.config.private_window;
@@ -484,10 +535,12 @@ pub fn reset_settings_section_api(section: String) {
                     s.config.proxy_server = def.proxy_server;
                     s.config.password_manager_enabled = def.password_manager_enabled;
                     net_changed = true;
+                    cookie_changed = true;
                 }
                 "adblock" => {
                     s.config.adblock_enabled = def.adblock_enabled;
-                    s.config.allowlist = def.allowlist;
+                    s.config.allowlist = def.allowlist.clone();
+                    adblock_changed = true;
                 }
                 "tabs" => {
                     s.config.sleep_timeout_secs = def.sleep_timeout_secs;
@@ -507,6 +560,25 @@ pub fn reset_settings_section_api(section: String) {
             }
             save_config_if_allowed(&s.config);
         });
+        if adblock_changed
+            && let Some(lock) = cef_app::adblock_engine()
+            && let Ok(mut engine) = lock.write()
+        {
+            let (on, allowlist) = with_state(|s| {
+                (s.config.adblock_enabled, s.config.allowlist.clone())
+            });
+            engine.set_enabled(on);
+            engine.set_allowlist(allowlist);
+        }
+        if cookie_changed {
+            let (block, exceptions) = with_state(|s| {
+                (
+                    s.config.block_third_party_cookies,
+                    s.config.cookie_exceptions.clone(),
+                )
+            });
+            cef_app::init_cookie_policy(block, exceptions);
+        }
         sync_shared_ui_snapshot();
         if theme_changed {
             window::refresh_theme_ui();
@@ -590,14 +662,22 @@ fn register_mcp_clients() {
 }
 
 pub fn init_config(cfg: AppConfig) {
-    let bookmarks = BookmarksStore::load(&config::bookmarks_path());
+    let bookmarks = if cfg.private_window {
+        BookmarksStore::default()
+    } else {
+        BookmarksStore::load(&config::bookmarks_path())
+    };
     let mut history = if cfg.private_window {
         HistoryStore::default()
     } else {
         HistoryStore::load(&config::history_path())
     };
     history.enabled = cfg.history_enabled && !cfg.private_window;
-    let permissions = PermissionStore::load(&config::permissions_path());
+    let permissions = if cfg.private_window {
+        PermissionStore::default()
+    } else {
+        PermissionStore::load(&config::permissions_path())
+    };
     let passwords = if cfg.private_window {
         PasswordStore::default()
     } else {
@@ -695,7 +775,12 @@ pub fn pending_restore_info() -> Option<(usize, bool)> {
 }
 
 pub fn restore_pending_session() {
-    let tabs_to_restore = with_state_mut(|s| std::mem::take(&mut s.pending_restore_tabs));
+    let (tabs_to_restore, active_index) = with_state_mut(|s| {
+        (
+            std::mem::take(&mut s.pending_restore_tabs),
+            s.pending_restore_active_index,
+        )
+    });
     if tabs_to_restore.is_empty() {
         window::sync_recovery_banner();
         return;
@@ -709,13 +794,13 @@ pub fn restore_pending_session() {
         }
     });
 
-    let mut opened_any = false;
+    let mut opened_ids = Vec::new();
     for st in &tabs_to_restore {
         if !is_restorable_url(&st.url) {
             continue;
         }
         let tid = open_tab_internal(Some(&st.url), false);
-        opened_any = true;
+        opened_ids.push(tid);
         if st.pinned {
             with_state_mut(|s| {
                 if let Some(t) = s.manager.get_mut(tid) {
@@ -724,8 +809,15 @@ pub fn restore_pending_session() {
             });
         }
     }
+    let opened_any = !opened_ids.is_empty();
     if opened_any && let Some(blank_id) = single_newtab {
         close_tab(blank_id);
+    }
+    if let Some(tid) = opened_ids
+        .get(active_index.min(opened_ids.len().saturating_sub(1)))
+        .copied()
+    {
+        switch_to_tab(tid);
     }
     save_session();
     window::sync_recovery_banner();
@@ -1162,17 +1254,23 @@ pub fn open_startup_tabs() {
     let mut show_banner = false;
     if !private_window && !safe_mode {
         let session = SessionState::load(&config::session_path());
-        let restorable: Vec<SessionTab> = session
+        let active_orig = session.active_index;
+        let indexed: Vec<(usize, SessionTab)> = session
             .tabs
             .into_iter()
-            .filter(|st| is_restorable_url(&st.url))
+            .enumerate()
+            .filter(|(_, st)| is_restorable_url(&st.url))
             .collect();
+        let active_restorable = indexed
+            .iter()
+            .position(|(orig, _)| *orig == active_orig)
+            .unwrap_or_else(|| indexed.len().saturating_sub(1));
+        let restorable: Vec<SessionTab> = indexed.into_iter().map(|(_, st)| st).collect();
         if !restorable.is_empty() {
             if urls.is_empty() && restore_mode == SessionRestoreMode::On {
-                let last_idx = restorable.len() - 1;
                 let mut opened = 0;
                 for (idx, st) in restorable.iter().enumerate() {
-                    if idx == last_idx {
+                    if idx == active_restorable {
                         let tid = open_tab_internal(Some(&st.url), false);
                         if st.pinned {
                             with_state_mut(|s| {
@@ -1203,6 +1301,7 @@ pub fn open_startup_tabs() {
             } else if unclean_exit || (urls.is_empty() && restore_mode == SessionRestoreMode::Ask) {
                 with_state_mut(|s| {
                     s.pending_restore_tabs = restorable;
+                    s.pending_restore_active_index = active_restorable;
                 });
                 show_banner = true;
             }
@@ -1638,7 +1737,7 @@ pub fn stop_agent_task() -> bool {
 /// Persists the current config unless running in `--safe-mode` (which must not
 /// overwrite the user's real settings with its defaults).
 fn save_config_if_allowed(cfg: &config::AppConfig) {
-    if cfg.safe_mode {
+    if cfg.safe_mode || cfg.private_window {
         return;
     }
     config::save_persisted_config(&config::config_file_path(), &cfg.to_persisted());
@@ -2032,16 +2131,21 @@ pub fn update_tab_address(tab_id: TabId, url: String) {
 }
 
 pub fn update_tab_title(tab_id: TabId, title: String) {
-    with_state_mut(|s| {
+    let updated = with_state_mut(|s| {
         if let Some(tab) = s.manager.get_mut(tab_id) {
             tab.title = if title.trim().is_empty() {
                 "New Tab".to_string()
             } else {
                 title
             };
+            true
+        } else {
+            false
         }
     });
-    window::sync_chrome_ui();
+    if updated {
+        window::sync_chrome_ui();
+    }
 }
 
 pub fn update_tab_favicon(tab_id: TabId, favicon: Option<String>) {
@@ -2556,17 +2660,22 @@ pub fn request_close_all() -> bool {
             .collect()
     });
 
+    let mut all_ready = crate::cef_app::close_all_popups();
     if browsers.is_empty() {
-        return true;
+        return all_ready;
     }
 
-    let mut all_ready = true;
     for browser in browsers {
         if let Some(host) = browser.host()
             && host.try_close_browser() == 0
         {
             all_ready = false;
         }
+    }
+    if !all_ready {
+        // A `beforeunload` handler deferred the close; keep the window usable
+        // and allow future close attempts.
+        with_state_mut(|s| s.closing_window = false);
     }
     all_ready
 }
@@ -2605,6 +2714,9 @@ pub fn save_session() {
 }
 
 pub fn toggle_bookmark_active() -> bool {
+    if is_private_window() {
+        return false;
+    }
     let Some((url, title)) = with_state(|s| {
         let id = s.manager.active_tab()?;
         let tab = s.manager.get(id)?;
@@ -2628,6 +2740,9 @@ pub fn toggle_bookmark_active() -> bool {
 }
 
 pub fn remove_bookmark_by_id(id: u64) -> bool {
+    if is_private_window() {
+        return false;
+    }
     with_state_mut(|s| {
         let ok = s.bookmarks.remove_by_id(id);
         if ok {
@@ -2638,6 +2753,9 @@ pub fn remove_bookmark_by_id(id: u64) -> bool {
 }
 
 pub fn import_bookmarks_html(html: &str) -> usize {
+    if is_private_window() {
+        return 0;
+    }
     with_state_mut(|s| {
         let n = s.bookmarks.import_netscape_html(html);
         if n > 0 {
@@ -2668,7 +2786,9 @@ pub fn clear_history(range: HistoryRange) -> usize {
         .unwrap_or(0);
     with_state_mut(|s| {
         let n = s.history.clear_range(range, now);
-        let _ = s.history.save(&config::history_path());
+        if !s.config.private_window {
+            let _ = s.history.save(&config::history_path());
+        }
         n
     })
 }
@@ -2689,9 +2809,11 @@ pub fn history_snapshot(query: &str) -> (bool, Vec<HistoryEntry>) {
 pub fn set_history_enabled(enabled: bool) {
     with_state_mut(|s| {
         s.config.history_enabled = enabled;
-        s.history.enabled = enabled;
-        let _ = s.history.save(&config::history_path());
-        save_config_if_allowed(&s.config);
+        s.history.enabled = enabled && !s.config.private_window;
+        if !s.config.private_window {
+            let _ = s.history.save(&config::history_path());
+            save_config_if_allowed(&s.config);
+        }
     });
 }
 
@@ -2933,13 +3055,15 @@ pub fn get_permission(origin: &str, kind: PermissionKind) -> Option<PermissionDe
 pub fn set_permission(origin: &str, kind: PermissionKind, decision: PermissionDecision) {
     with_state_mut(|s| {
         s.permissions.set(origin, kind, decision);
-        let _ = s.permissions.save(&config::permissions_path());
+        if !s.config.private_window {
+            let _ = s.permissions.save(&config::permissions_path());
+        }
     });
 }
 
 pub fn remove_permission(origin: &str, kind: PermissionKind) {
     with_state_mut(|s| {
-        if s.permissions.remove(origin, kind) {
+        if s.permissions.remove(origin, kind) && !s.config.private_window {
             let _ = s.permissions.save(&config::permissions_path());
         }
     });
@@ -2951,8 +3075,9 @@ pub fn permissions_snapshot() -> PermissionStore {
 
 pub fn clear_all_permissions() {
     with_state_mut(|s| {
-        if !s.permissions.entries.is_empty() {
-            s.permissions.entries.clear();
+        let had_entries = !s.permissions.entries.is_empty();
+        s.permissions.entries.clear();
+        if had_entries && !s.config.private_window {
             let _ = s.permissions.save(&config::permissions_path());
         }
     });
@@ -3074,23 +3199,45 @@ pub fn allow_http_for_session(host: &str) {
 
 pub fn clear_browsing_data() {
     let _ = clear_history(HistoryRange::AllTime);
-    if let Some(ctx) = cef::request_context_get_global_context()
-        && let Some(cm) = ctx.cookie_manager(None)
-    {
-        let _ = cm.delete_cookies(None, None, None);
+    if let Some(ctx) = cef::request_context_get_global_context() {
+        if let Some(cm) = ctx.cookie_manager(None) {
+            let _ = cm.delete_cookies(None, None, None);
+        }
+        ctx.clear_http_cache(None);
     }
-    let browser = with_state(|s| {
-        s.manager
-            .active_tab()
-            .and_then(|id| s.runtime.get(&id))
-            .and_then(|r| r.browser.clone())
+    // Clear cache and web storage in every live browser, then drop the
+    // in-memory history/downloads lists as well.
+    let browsers: Vec<Browser> = with_state(|s| {
+        s.runtime
+            .values()
+            .filter_map(|r| r.browser.clone())
+            .collect()
     });
-    if let Some(b) = browser
-        && let Some(host) = b.host()
-    {
-        let method = cef::CefString::from("Network.clearBrowserCache");
-        let _ = host.execute_dev_tools_method(0, Some(&method), None);
+    let clear_js = r#"(function(){try{localStorage.clear()}catch(_){}try{sessionStorage.clear()}catch(_){}try{if(window.indexedDB&&indexedDB.databases){indexedDB.databases().then(function(ds){ds.forEach(function(d){try{indexedDB.deleteDatabase(d.name)}catch(_){}})})}}catch(_){}try{if(window.caches){caches.keys().then(function(ks){ks.forEach(function(k){try{caches.delete(k)}catch(_){}})})}}catch(_){}})();"#;
+    for b in browsers {
+        if let Some(host) = b.host() {
+            for method in [
+                "Network.clearBrowserCache",
+                "Network.clearBrowserCookies",
+            ] {
+                let m = cef::CefString::from(method);
+                let _ = host.execute_dev_tools_method(0, Some(&m), None);
+            }
+        }
+        if let Some(frame) = b.main_frame() {
+            let js = cef::CefString::from(clear_js);
+            let script_url = cef::CefString::from("vela://clear-storage");
+            frame.execute_java_script(Some(&js), Some(&script_url), 0);
+        }
     }
+    with_state_mut(|s| {
+        if !s.config.private_window {
+            // Re-persist the now-empty history so the on-disk copy is cleared too.
+            let _ = s.history.save(&config::history_path());
+        }
+        s.downloads.clear();
+    });
+    sync_shared_ui_snapshot();
 }
 
 pub fn spawn_private_window() {
@@ -3180,18 +3327,27 @@ pub fn import_from_chrome_profile(
             .into_iter()
             .map(|b| (b.url, b.title, b.folder))
             .collect();
-        let count = to_add.len();
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter_ui = counter.clone();
         dispatch_to_ui_wait(move || {
             with_state_mut(|s| {
                 if !s.config.private_window {
+                    let mut new_count = 0usize;
                     for (u, t, f) in to_add {
-                        let _ = s.bookmarks.add_with_folder(&u, &t, &f);
+                        if !s.bookmarks.is_bookmarked(&u)
+                            && s.bookmarks.add_with_folder(&u, &t, &f).is_some()
+                        {
+                            new_count += 1;
+                        }
                     }
-                    let _ = s.bookmarks.save(&config::bookmarks_path());
+                    if new_count > 0 {
+                        let _ = s.bookmarks.save(&config::bookmarks_path());
+                    }
+                    counter_ui.store(new_count, std::sync::atomic::Ordering::Relaxed);
                 }
             });
         });
-        added = count;
+        added = counter.load(std::sync::atomic::Ordering::Relaxed);
     }
     if open_google_signin {
         open_new_tab(Some("https://accounts.google.com"));
@@ -3205,7 +3361,7 @@ pub fn passwords_list_api() -> Vec<MaskedPasswordEntry> {
         let list = with_state(|s| s.passwords.list_masked());
         let _ = tx.send(list);
     });
-    rx.recv().unwrap_or_default()
+    rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
 }
 
 pub fn passwords_save_api(origin: String, username: String, password: String) -> Result<String, String> {
@@ -3220,7 +3376,8 @@ pub fn passwords_save_api(origin: String, username: String, password: String) ->
         });
         let _ = tx.send(res);
     });
-    rx.recv().unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
 }
 
 pub fn passwords_delete_api(id: String) -> bool {
@@ -3235,7 +3392,7 @@ pub fn passwords_delete_api(id: String) -> bool {
         });
         let _ = tx.send(deleted);
     });
-    rx.recv().unwrap_or(false)
+    rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
 }
 
 pub fn passwords_reveal_api(id: String) -> Result<Option<String>, String> {
@@ -3244,7 +3401,8 @@ pub fn passwords_reveal_api(id: String) -> Result<Option<String>, String> {
         let res = with_state(|s| s.passwords.reveal(&id));
         let _ = tx.send(res);
     });
-    rx.recv().unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
 }
 
 pub fn passwords_import_csv_api(csv: String) -> Result<usize, String> {
@@ -3259,7 +3417,8 @@ pub fn passwords_import_csv_api(csv: String) -> Result<usize, String> {
         });
         let _ = tx.send(res);
     });
-    rx.recv().unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
 }
 
 pub fn credentials_for_origin(origin: &str) -> Vec<(String, String)> {

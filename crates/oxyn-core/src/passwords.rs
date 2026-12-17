@@ -77,7 +77,16 @@ impl PasswordStore {
             return Ok(existing.id.clone());
         }
 
-        let id = format!("{:016x}-{:04x}", now, self.entries.len());
+        // Generate a collision-free id: after deletions `entries.len()` can repeat,
+        // so probe until an unused suffix is found.
+        let mut suffix = self.entries.len();
+        let id = loop {
+            let candidate = format!("{:016x}-{:04x}", now, suffix);
+            if !self.entries.iter().any(|e| e.id == candidate) {
+                break candidate;
+            }
+            suffix = suffix.wrapping_add(1);
+        };
         self.entries.push(PasswordEntry {
             id: id.clone(),
             origin,
@@ -128,7 +137,7 @@ impl PasswordStore {
         }
         let header: Vec<String> = rows[0]
             .iter()
-            .map(|c| c.trim().to_ascii_lowercase())
+            .map(|c| c.trim().trim_start_matches('\u{feff}').to_ascii_lowercase())
             .collect();
         let url_idx = header.iter().position(|h| h == "url" || h == "origin");
         let user_idx = header.iter().position(|h| h == "username" || h == "user");
@@ -169,9 +178,16 @@ pub fn normalize_origin(raw: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
+    // `Url::port()` returns `None` for the scheme's default port, so
+    // `https://x:443` and `https://x` normalize to the same origin.
+    let host_for_url = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
     match parsed.port() {
-        Some(port) => Some(format!("{}://{host}:{port}", parsed.scheme())),
-        None => Some(format!("{}://{host}", parsed.scheme())),
+        Some(port) => Some(format!("{}://{host_for_url}:{port}", parsed.scheme())),
+        None => Some(format!("{}://{host_for_url}", parsed.scheme())),
     }
 }
 
@@ -398,13 +414,36 @@ mod tests {
             store.credentials_for_origin("https://portal.sman1.sch.id/dashboard"),
             vec![("nisn12345".to_string(), "sekolah-pass!".to_string())]
         );
+        assert_eq!(
+            normalize_origin("https://example.com:443/login").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            normalize_origin("http://example.com:80/login").as_deref(),
+            Some("http://example.com")
+        );
+        assert_eq!(
+            store.credentials_for_origin("https://www.amazon.com:8443/other"),
+            vec![("shopper@amazon.com".to_string(), "amz,pass".to_string())]
+        );
         assert!(store.delete(&id1));
         assert_eq!(store.reveal(&id1).unwrap(), None);
+
+        // Inserting after a delete must never reuse an existing id.
+        let id4 = store
+            .upsert("https://example.org", "u1", "p1")
+            .unwrap();
+        let id5 = store
+            .upsert("https://example.net", "u2", "p2")
+            .unwrap();
+        assert_ne!(id4, id5);
+        assert_eq!(store.reveal(&id4).unwrap().as_deref(), Some("p1"));
+        assert_eq!(store.reveal(&id5).unwrap().as_deref(), Some("p2"));
     }
 
     #[test]
     fn chrome_csv_import_handles_quotes() {
-        let csv = "name,url,username,password\nSchool,https://sso.univ.ac.id/login,mhs01,\"p@ss,word\"\"1\"\nAmazon,https://amazon.com/login,buyer,hunter2\n";
+        let csv = "\u{feff}name,url,username,password\r\nSchool,https://sso.univ.ac.id/login,mhs01,\"p@ss,word\"\"1\"\r\nAmazon,https://amazon.com/login,buyer,hunter2\r\n";
         let mut store = PasswordStore::default();
         let count = store.import_chrome_csv(csv).unwrap();
         assert_eq!(count, 2);

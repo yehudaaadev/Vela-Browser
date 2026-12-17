@@ -30,7 +30,8 @@
   let { state: s, onReload }: Props = $props();
   let search = $state('');
   let confirmingReset = $state<string | null>(null);
-  let proxyDraft = $state(s.proxy_server ?? '');
+  let proxyDraft = $state('');
+  $effect(() => { proxyDraft = s.proxy_server ?? ''; });
   let chromeProfiles = $state<ChromeProfile[]>([]);
   let selectedChromeProfile = $state('');
   let importBookmarks = $state(true);

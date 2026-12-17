@@ -138,6 +138,7 @@ struct TabSearchState {
     items: Vec<TabSearchEntry>,
     selected: usize,
     hovered: Option<usize>,
+    visible_rows: usize,
 }
 
 thread_local! {
@@ -150,6 +151,22 @@ thread_local! {
 
 fn scale(px: i32, dpi: u32) -> i32 {
     crate::tokens::scale_dpi(px, dpi)
+}
+
+fn visible_tab_search_rows(hwnd: HWND, dpi: u32) -> usize {
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        GetClientRect(hwnd, &mut client);
+    }
+    let list_top = scale(52, dpi);
+    let row_h = scale(38, dpi);
+    let pad = scale(8, dpi);
+    ((client.bottom - list_top - pad) / row_h).max(1) as usize
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -430,6 +447,16 @@ fn open_submenu_for_row(row_idx: usize, focus_sub: bool) {
         )
     };
     if hwnd.is_null() {
+        // Window creation failed: put the submenu items back into the parent
+        // menu so the row stays usable on the next hover.
+        MENU_STATE.with(|slot| {
+            if let Some(m) = slot.borrow_mut().as_mut()
+                && let Some(row_idx) = m.open_submenu_row.take()
+                && let Some(MenuRow::Submenu { items: slot_items, .. }) = m.items.get_mut(row_idx)
+            {
+                *slot_items = items;
+            }
+        });
         return;
     }
     apply_dwm_rounded_corners(hwnd);
@@ -1108,6 +1135,19 @@ unsafe extern "system" fn menu_wnd_proc(
         }
         WM_DESTROY => {
             d2d::drop_hwnd_target(hwnd);
+            // The menu can be destroyed outside our own close path (external
+            // DestroyWindow); drop the stale state so later calls do not use a
+            // dead HWND.
+            MENU_STATE.with(|s| {
+                if s.borrow().as_ref().is_some_and(|m| m.hwnd == hwnd) {
+                    *s.borrow_mut() = None;
+                }
+            });
+            SUBMENU_STATE.with(|s| {
+                if s.borrow().as_ref().is_some_and(|m| m.hwnd == hwnd) {
+                    *s.borrow_mut() = None;
+                }
+            });
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1442,6 +1482,12 @@ unsafe extern "system" fn autocomplete_wnd_proc(
         }
         WM_DESTROY => {
             d2d::drop_hwnd_target(hwnd);
+            // Clear stale state when the autocomplete popup is destroyed externally.
+            AC_STATE.with(|s| {
+                if s.borrow().as_ref().is_some_and(|st| st.hwnd == hwnd) {
+                    *s.borrow_mut() = None;
+                }
+            });
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1577,6 +1623,7 @@ pub fn show_tab_search(owner: HWND, dpi: u32) {
             items,
             selected: 0,
             hovered: None,
+            visible_rows: visible_tab_search_rows(hwnd, dpi),
         });
     });
 
@@ -1640,7 +1687,8 @@ unsafe extern "system" fn tab_search_edit_proc(
                     if let Some(st) = s.borrow_mut().as_mut()
                         && !st.items.is_empty()
                     {
-                        st.selected = (st.selected + 1) % st.items.len();
+                        let limit = st.items.len().min(st.visible_rows.max(1));
+                        st.selected = (st.selected + 1) % limit;
                         unsafe {
                             InvalidateRect(st.hwnd, ptr::null(), 0);
                         }
@@ -1653,7 +1701,8 @@ unsafe extern "system" fn tab_search_edit_proc(
                     if let Some(st) = s.borrow_mut().as_mut()
                         && !st.items.is_empty()
                     {
-                        st.selected = (st.selected + st.items.len() - 1) % st.items.len();
+                        let limit = st.items.len().min(st.visible_rows.max(1));
+                        st.selected = (st.selected + limit - 1) % limit;
                         unsafe {
                             InvalidateRect(st.hwnd, ptr::null(), 0);
                         }
@@ -1720,6 +1769,7 @@ unsafe extern "system" fn tab_search_wnd_proc(
                     if let Some(st) = s.borrow_mut().as_mut() {
                         st.query = read_edit_text(st.edit_hwnd);
                         st.items = tabs::search_tabs_and_closed(&st.query);
+                        st.visible_rows = visible_tab_search_rows(st.hwnd, st.dpi);
                         st.selected = 0;
                         st.hovered = None;
                         unsafe {
@@ -1734,6 +1784,11 @@ unsafe extern "system" fn tab_search_wnd_proc(
             let w = (lparam & 0xFFFF) as u32;
             let h = ((lparam >> 16) & 0xFFFF) as u32;
             d2d::resize_hwnd_target(hwnd, w, h);
+            TS_STATE.with(|s| {
+                if let Some(st) = s.borrow_mut().as_mut() {
+                    st.visible_rows = visible_tab_search_rows(hwnd, st.dpi);
+                }
+            });
             0
         }
         WM_PAINT => {
@@ -1962,9 +2017,10 @@ unsafe extern "system" fn tab_search_wnd_proc(
                 };
                 let list_top = scale(52, st.dpi);
                 let row_h = scale(38, st.dpi);
+                let limit = st.items.len().min(st.visible_rows.max(1));
                 let hit = if y >= list_top {
                     let idx = ((y - list_top) / row_h) as usize;
-                    (idx < st.items.len()).then_some(idx)
+                    (idx < limit).then_some(idx)
                 } else {
                     None
                 };
@@ -1990,7 +2046,8 @@ unsafe extern "system" fn tab_search_wnd_proc(
                     return None;
                 }
                 let idx = ((y - list_top) / row_h) as usize;
-                (idx < st.items.len()).then_some(idx)
+                let limit = st.items.len().min(st.visible_rows.max(1));
+                (idx < limit).then_some(idx)
             });
             if let Some(idx) = hit {
                 activate_tab_search_entry(idx);
@@ -2010,6 +2067,12 @@ unsafe extern "system" fn tab_search_wnd_proc(
         }
         WM_DESTROY => {
             d2d::drop_hwnd_target(hwnd);
+            // Clear stale state when the tab-search popup is destroyed externally.
+            TS_STATE.with(|s| {
+                if s.borrow().as_ref().is_some_and(|st| st.hwnd == hwnd) {
+                    *s.borrow_mut() = None;
+                }
+            });
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

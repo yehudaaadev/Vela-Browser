@@ -35,6 +35,7 @@
 
   const initial = parseLocation();
   let bootState = $state<BootstrapState | null>(null);
+  let bootError = $state<string | null>(null);
   let route = $state<string>(initial.route);
   let params = $state<URLSearchParams>(initial.params);
 
@@ -66,7 +67,13 @@
   });
 
   async function reloadState() {
-    bootState = await fetchBootstrap();
+    try {
+      bootState = await fetchBootstrap();
+      bootError = null;
+    } catch (e) {
+      // Never leave a blank page: surface a retryable error instead.
+      bootError = e instanceof Error ? e.message : String(e);
+    }
   }
 
   onMount(() => {
@@ -82,7 +89,15 @@
   });
 </script>
 
-{#if bootState}
+{#if bootError && !bootState}
+  <main class="fallback">
+    <Card>
+      <h1>{tr.appName}</h1>
+      <p>{bootError}</p>
+      <button type="button" onclick={() => reloadState()}>Retry</button>
+    </Card>
+  </main>
+{:else if bootState}
   {#if route === 'newtab'}
     <NewTab state={bootState} onReload={reloadState} />
   {:else if route === 'welcome'}

@@ -38,13 +38,24 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Ok(()) => Ok(()),
             Err(e) => {
                 // Windows rename over an existing destination can fail in some
-                // configurations; fall back to remove-then-rename (the temp file
-                // still holds fully-written bytes, never a torn write).
-                if path.exists() {
-                    let _ = fs::remove_file(path);
-                    fs::rename(&tmp, path).map_err(|_| e)
-                } else {
-                    Err(e)
+                // configurations. Move the existing file to a backup first and
+                // restore it if the replacement fails, so a failure never
+                // deletes the last good copy.
+                if !path.exists() {
+                    return Err(e);
+                }
+                let backup = dir.join(format!(".{file_name}.bak-{}-{n}", std::process::id()));
+                let _ = fs::remove_file(&backup);
+                fs::rename(path, &backup).map_err(|_| e)?;
+                match fs::rename(&tmp, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup);
+                        Ok(())
+                    }
+                    Err(rename_err) => {
+                        let _ = fs::rename(&backup, path);
+                        Err(rename_err)
+                    }
                 }
             }
         }

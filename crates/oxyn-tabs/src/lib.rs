@@ -240,6 +240,9 @@ impl TabManager {
         now: Instant,
         min_idle: Duration,
     ) -> Vec<TabId> {
+        if self.sleep_timeout.is_zero() {
+            return Vec::new();
+        }
         let mut candidates: Vec<(Instant, TabId)> = self
             .tabs
             .iter()
@@ -349,6 +352,9 @@ mod tests {
         let _t1 = mgr.open_tab("https://a.example".into(), "A".into(), t0);
         let _t2 = mgr.open_tab("https://b.example".into(), "B".into(), t0);
         assert!(mgr.tabs_eligible_for_sleep(t0 + Duration::from_secs(9999)).is_empty());
+        assert!(mgr
+            .tabs_eligible_for_pressure_sleep(t0 + Duration::from_secs(9999), Duration::ZERO)
+            .is_empty());
     }
 
     #[test]
