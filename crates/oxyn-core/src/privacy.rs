@@ -40,8 +40,42 @@ impl CookiePolicy {
         if self.exceptions.contains(&fp_host) || self.exceptions.contains(&req_host) {
             return true;
         }
-        same_site(&req_host, &fp_host)
+        if same_site(&req_host, &fp_host) {
+            return true;
+        }
+        is_compatible_auth_or_media(&req_host, &fp_host)
     }
+}
+
+fn is_compatible_auth_or_media(req_host: &str, fp_host: &str) -> bool {
+    let req_reg = registrable_domain(req_host);
+    let fp_reg = registrable_domain(fp_host);
+
+    // Federated auth / OAuth endpoints need session cookies across login flows
+    // regardless of which search engine or app initiated the sign-in.
+    if matches!(
+        req_host,
+        "accounts.google.com"
+            | "accounts.youtube.com"
+            | "ogs.google.com"
+            | "login.microsoftonline.com"
+            | "login.live.com"
+            | "appleid.apple.com"
+    ) || matches!(
+        fp_host,
+        "accounts.google.com" | "accounts.youtube.com" | "login.microsoftonline.com"
+    ) {
+        return true;
+    }
+
+    // Video/audio streaming CDNs paired with their first-party platform.
+    matches!(
+        (fp_reg.as_str(), req_reg.as_str()),
+        ("youtube.com" | "youtu.be" | "youtube-nocookie.com", "googlevideo.com" | "ytimg.com" | "ggpht.com")
+            | ("tiktok.com", "tiktokcdn.com" | "tiktokv.com" | "ttwstatic.com" | "byteoversea.com")
+            | ("instagram.com", "cdninstagram.com" | "fbcdn.net")
+            | ("x.com" | "twitter.com", "twimg.com")
+    )
 }
 
 pub fn same_site(a: &str, b: &str) -> bool {
@@ -56,6 +90,21 @@ fn registrable_domain(host: &str) -> String {
     let parts: Vec<&str> = clean.split('.').collect();
     if parts.len() <= 2 {
         return clean;
+    }
+    let is_cc_second_level = matches!(
+        (parts[parts.len() - 2], parts[parts.len() - 1]),
+        (
+            "co" | "ac" | "sch" | "or" | "go" | "web" | "net" | "org" | "com" | "edu" | "gov" | "mil" | "ne",
+            cc
+        ) if cc.len() == 2
+    );
+    if is_cc_second_level && parts.len() >= 3 {
+        return format!(
+            "{}.{}.{}",
+            parts[parts.len() - 3],
+            parts[parts.len() - 2],
+            parts[parts.len() - 1]
+        );
     }
     format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
 }
@@ -123,6 +172,26 @@ mod tests {
         assert!(policy.is_cookie_allowed(
             "https://tracker.net/pixel",
             "https://trusted.example/page"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://portal.sman1.sch.id/auth",
+            "https://sso.sman1.sch.id/login"
+        ));
+        assert!(!policy.is_cookie_allowed(
+            "https://tracker.co.id/pixel",
+            "https://portal.sman1.sch.id/home"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://accounts.google.com/ListAccounts",
+            "https://github.com/login"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://rr1---sn.googlevideo.com/videoplayback",
+            "https://www.youtube.com/watch?v=abc"
+        ));
+        assert!(policy.is_cookie_allowed(
+            "https://v16.tiktokcdn.com/stream.mp4",
+            "https://www.tiktok.com/@user/video/1"
         ));
     }
 

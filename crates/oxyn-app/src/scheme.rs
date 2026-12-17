@@ -349,6 +349,7 @@ fn is_read_only_api(path: &str) -> bool {
             | "api/licenses"
             | "api/chrome/profiles"
             | "api/permissions"
+            | "api/passwords"
     )
 }
 
@@ -430,6 +431,7 @@ fn route_oxyn_request(
                 "doh_provider": snap.doh_provider,
                 "proxy_mode": snap.proxy_mode,
                 "proxy_server": snap.proxy_server,
+                "password_manager_enabled": snap.password_manager_enabled,
             });
             (200, "application/json", json.to_string())
         }
@@ -647,6 +649,41 @@ fn route_oxyn_request(
         "api/permissions/clear" => {
             tabs::clear_all_permissions();
             (200, "application/json", "{\"ok\":true}".to_string())
+        }
+        "api/passwords" => {
+            let entries = tabs::passwords_list_api();
+            (200, "application/json", serde_json::json!({ "entries": entries }).to_string())
+        }
+        "api/passwords/save" => {
+            let parsed: serde_json::Value = serde_json::from_slice(post_body).unwrap_or_default();
+            let origin = parsed.get("origin").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let username = parsed.get("username").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let password = parsed.get("password").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            match tabs::passwords_save_api(origin, username, password) {
+                Ok(id) => (200, "application/json", serde_json::json!({ "ok": true, "id": id }).to_string()),
+                Err(err) => (400, "application/json", serde_json::json!({ "ok": false, "error": err }).to_string()),
+            }
+        }
+        "api/passwords/delete" => {
+            let id = query_param(query_raw, "id").unwrap_or_default();
+            let ok = !id.is_empty() && tabs::passwords_delete_api(id);
+            (200, "application/json", serde_json::json!({ "ok": ok }).to_string())
+        }
+        "api/passwords/reveal" => {
+            let parsed: serde_json::Value = serde_json::from_slice(post_body).unwrap_or_default();
+            let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            match tabs::passwords_reveal_api(id) {
+                Ok(Some(pw)) => (200, "application/json", serde_json::json!({ "ok": true, "password": pw }).to_string()),
+                Ok(None) => (404, "application/json", "{\"ok\":false,\"error\":\"not found\"}".to_string()),
+                Err(err) => (500, "application/json", serde_json::json!({ "ok": false, "error": err }).to_string()),
+            }
+        }
+        "api/passwords/import-csv" => {
+            let csv = String::from_utf8_lossy(post_body).into_owned();
+            match tabs::passwords_import_csv_api(csv) {
+                Ok(imported) => (200, "application/json", serde_json::json!({ "ok": true, "imported": imported }).to_string()),
+                Err(err) => (400, "application/json", serde_json::json!({ "ok": false, "error": err }).to_string()),
+            }
         }
         "api/bookmarks/remove" => {
             if let Some(id) = query_param(query_raw, "id").and_then(|v| v.parse::<u64>().ok()) {

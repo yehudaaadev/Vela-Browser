@@ -147,6 +147,17 @@ export interface Strings {
   stSitePerms: string;
   stSitePermsDesc: string;
   stSitePermsEmpty: string;
+  stPasswords: string;
+  stPasswordsDesc: string;
+  stPasswordsToggle: string;
+  stPasswordsEmpty: string;
+  stPwOrigin: string;
+  stPwUser: string;
+  stPwPass: string;
+  stPwAdd: string;
+  stPwReveal: string;
+  stPwHide: string;
+  stPwImportCsv: string;
   stRevoke: string;
   stClearAll: string;
   stAdblockRule: string;
@@ -302,6 +313,17 @@ const EN: Strings = {
   stSitePerms: 'Site permissions',
   stSitePermsDesc: 'Manage saved Camera, Microphone, Location, and Notification permissions per site',
   stSitePermsEmpty: 'No saved site permissions yet.',
+  stPasswords: 'Saved accounts & passwords',
+  stPasswordsDesc: 'Encrypted locally with Windows DPAPI for any domain (.com, .sch.id, .ac.id, etc.)',
+  stPasswordsToggle: 'Enable local password autofill',
+  stPasswordsEmpty: 'No saved passwords yet.',
+  stPwOrigin: 'Site URL or domain (e.g. sso.school.sch.id)',
+  stPwUser: 'Username or email',
+  stPwPass: 'Password',
+  stPwAdd: 'Add Account',
+  stPwReveal: 'Show',
+  stPwHide: 'Hide',
+  stPwImportCsv: 'Import Chrome CSV',
   stRevoke: 'Revoke',
   stClearAll: 'Clear all',
   stAdblockRule: 'Built-in EasyList & EasyPrivacy',
@@ -457,6 +479,17 @@ const ID: Strings = {
   stSitePerms: 'Izin situs',
   stSitePermsDesc: 'Kelola izin Kamera, Mikrofon, Lokasi, dan Notifikasi yang tersimpan per situs',
   stSitePermsEmpty: 'Belum ada izin situs yang tersimpan.',
+  stPasswords: 'Akun & kata sandi tersimpan',
+  stPasswordsDesc: 'Dienkripsi lokal dengan Windows DPAPI untuk semua domain (.com, .sch.id, .ac.id, dll.)',
+  stPasswordsToggle: 'Aktifkan autofill kata sandi lokal',
+  stPasswordsEmpty: 'Belum ada akun atau kata sandi tersimpan.',
+  stPwOrigin: 'URL atau domain situs (mis. sso.sekolah.sch.id)',
+  stPwUser: 'Username atau email',
+  stPwPass: 'Kata sandi',
+  stPwAdd: 'Tambah Akun',
+  stPwReveal: 'Lihat',
+  stPwHide: 'Tutup',
+  stPwImportCsv: 'Impor CSV Chrome',
   stRevoke: 'Cabut',
   stClearAll: 'Hapus semua',
   stAdblockRule: 'EasyList & EasyPrivacy bawaan',

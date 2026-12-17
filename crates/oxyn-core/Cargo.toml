@@ -9,5 +9,8 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 oxyn-fuzz = { path = "../oxyn-fuzz" }

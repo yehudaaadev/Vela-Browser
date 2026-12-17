@@ -555,6 +555,11 @@ wrap_resource_request_handler! {
             let method = CefString::from(&req.method()).to_string();
             let res_type = map_resource_type(req.resource_type());
 
+            // Never block primary video/audio media streams on streaming CDNs.
+            if res_type == "media" && is_trusted_media_cdn(&req_url) {
+                return ReturnValue::from(sys::cef_return_value_t::RV_CONTINUE);
+            }
+
             let source = if !self.source_url.is_empty() {
                 self.source_url.as_str()
             } else {
@@ -768,6 +773,26 @@ wrap_load_handler! {
                 let script_url = CefString::from("vela://restore-scroll");
                 frame.execute_java_script(Some(&js), Some(&script_url), 0);
             }
+            if frame_url.starts_with("https://") || frame_url.starts_with("http://") {
+                let creds = tabs::credentials_for_origin(&frame_url);
+                if let Some((user, pass)) = creds.first()
+                    && let Ok(user_json) = serde_json::to_string(user)
+                    && let Ok(pass_json) = serde_json::to_string(pass)
+                {
+                    let js = format!(
+                        "(function(){{\
+                         var u={user_json},p={pass_json};\
+                         var pw=document.querySelector('input[type=\"password\"]:not([disabled])');\
+                         var em=document.querySelector('input[type=\"email\"]:not([disabled]),input[autocomplete*=\"username\"]:not([disabled]),input[name*=\"user\" i]:not([type=\"hidden\"]):not([disabled]),input[name*=\"email\" i]:not([type=\"hidden\"]):not([disabled]),input[name*=\"login\" i]:not([type=\"hidden\"]):not([disabled])');\
+                         function fill(el,val){{if(!el||el.value)return;var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,val);else el.value=val;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));}}\
+                         fill(em,u);fill(pw,p);\
+                         }})();"
+                    );
+                    let cef_js = CefString::from(js.as_str());
+                    let script_url = CefString::from("vela://autofill");
+                    frame.execute_java_script(Some(&cef_js), Some(&script_url), 0);
+                }
+            }
         }
 
         fn on_load_error(
@@ -862,7 +887,7 @@ wrap_life_span_handler! {
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition,
+            target_disposition: WindowOpenDisposition,
             _user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
@@ -872,17 +897,28 @@ wrap_life_span_handler! {
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
             let url = target_url.map(CefString::to_string).unwrap_or_default();
-            if !url.is_empty() {
-                let lower = url.trim_start().to_ascii_lowercase();
-                // A web page must not be able to open internal pages in a new tab
-                // (spoofing / forced state changes) or script URLs through a popup.
-                if crate::scheme::is_internal_oxyn_url(&url)
+            let lower = url.trim_start().to_ascii_lowercase();
+            // A web page must not be able to open internal pages in a new tab
+            // (spoofing / forced state changes) or script URLs through a popup.
+            if !url.is_empty()
+                && (crate::scheme::is_internal_oxyn_url(&url)
                     || lower.starts_with("javascript:")
-                    || lower.starts_with("data:")
-                {
-                    eprintln!("[oxyn] Blocked popup to disallowed scheme/URL");
-                    return 1;
-                }
+                    || lower.starts_with("data:"))
+            {
+                eprintln!("[oxyn] Blocked popup to disallowed scheme/URL");
+                return 1;
+            }
+            // Preserve native popup windows for OAuth/SSO flows (`window.opener`)
+            // when the page explicitly requests `WindowOpenDisposition::NEW_POPUP`.
+            if target_disposition == WindowOpenDisposition::NEW_POPUP
+                && (url.is_empty()
+                    || lower.starts_with("https://")
+                    || lower.starts_with("http://")
+                    || lower == "about:blank")
+            {
+                return 0;
+            }
+            if !url.is_empty() {
                 // on_before_popup runs on the CEF IO thread; marshal UI state mutation to the UI thread.
                 let mut task = OpenTabTask::new(url);
                 post_task(ThreadId::UI, Some(&mut task));
@@ -1372,6 +1408,27 @@ fn cookie_allowed_for_request(request: Option<&mut Request>) -> ::std::os::raw::
         .map(|p| p.is_cookie_allowed(&req_url, &fp_url))
         .unwrap_or(true);
     i32::from(allowed)
+}
+
+fn is_trusted_media_cdn(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    [
+        "googlevideo.com",
+        "tiktokcdn.com",
+        "tiktokv.com",
+        "ttwstatic.com",
+        "byteoversea.com",
+        "cdninstagram.com",
+        "fbcdn.net",
+        "twimg.com",
+    ]
+    .iter()
+    .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 fn same_origin_url(a: &str, b: &str) -> bool {

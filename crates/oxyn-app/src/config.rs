@@ -46,6 +46,7 @@ pub struct AppConfig {
     pub doh_provider: String,
     pub proxy_mode: String,
     pub proxy_server: String,
+    pub password_manager_enabled: bool,
     pub private_window: bool,
     /// Troubleshooting mode: ignore persisted settings, use bundled filter lists only,
     /// and never start the agent server.
@@ -82,6 +83,7 @@ pub struct PersistedConfig {
     pub doh_provider: String,
     pub proxy_mode: String,
     pub proxy_server: String,
+    pub password_manager_enabled: bool,
 }
 
 impl Default for PersistedConfig {
@@ -113,6 +115,7 @@ impl Default for PersistedConfig {
             doh_provider: "cloudflare".to_string(),
             proxy_mode: "system".to_string(),
             proxy_server: String::new(),
+            password_manager_enabled: true,
         }
     }
 }
@@ -156,6 +159,7 @@ impl AppConfig {
         let cookie_exceptions = persisted.cookie_exceptions;
         let https_first = persisted.https_first;
         let clear_on_exit = persisted.clear_on_exit;
+        let password_manager_enabled = persisted.password_manager_enabled;
         let mut private_window = false;
         let mut start_urls: Vec<String> = Vec::new();
         let mut update_filters = false;
@@ -275,6 +279,7 @@ impl AppConfig {
             doh_provider: normalize_doh_provider(&persisted.doh_provider),
             proxy_mode: normalize_proxy_mode(&persisted.proxy_mode),
             proxy_server: sanitize_proxy_server(&persisted.proxy_server),
+            password_manager_enabled,
             private_window,
             safe_mode,
         }
@@ -308,6 +313,7 @@ impl AppConfig {
             doh_provider: self.doh_provider.clone(),
             proxy_mode: self.proxy_mode.clone(),
             proxy_server: self.proxy_server.clone(),
+            password_manager_enabled: self.password_manager_enabled,
         }
     }
 }
@@ -360,6 +366,10 @@ pub fn history_path() -> PathBuf {
 
 pub fn permissions_path() -> PathBuf {
     oxyn_data_root().join("permissions.json")
+}
+
+pub fn passwords_path() -> PathBuf {
+    oxyn_data_root().join("passwords.json")
 }
 
 pub fn session_path() -> PathBuf {
@@ -567,6 +577,11 @@ pub fn parse_config_toml(input: &str) -> PersistedConfig {
                     cfg.proxy_server = sanitize_proxy_server(&s);
                 }
             }
+            "password_manager_enabled" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    cfg.password_manager_enabled = b;
+                }
+            }
             _ => {}
         }
     }
@@ -601,7 +616,8 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
          dismissed_update_version = \"{}\"\n\
          doh_provider = \"{}\"\n\
          proxy_mode = \"{}\"\n\
-         proxy_server = \"{}\"\n",
+         proxy_server = \"{}\"\n\
+         password_manager_enabled = {}\n",
         escape_toml_str(&cfg.search_engine),
         cfg.sleep_timeout_secs,
         cfg.memory_pressure_sleep_pct,
@@ -628,6 +644,7 @@ pub fn serialize_config_toml(cfg: &PersistedConfig) -> String {
         escape_toml_str(&cfg.doh_provider),
         escape_toml_str(&cfg.proxy_mode),
         escape_toml_str(&cfg.proxy_server),
+        cfg.password_manager_enabled,
     )
 }
 
@@ -1029,6 +1046,7 @@ mod tests {
             doh_provider: "quad9".to_string(),
             proxy_mode: "custom".to_string(),
             proxy_server: "socks5://127.0.0.1:1080".to_string(),
+            password_manager_enabled: true,
         };
         let serialized = serialize_config_toml(&cfg);
         assert_eq!(parse_config_toml(&serialized), cfg);

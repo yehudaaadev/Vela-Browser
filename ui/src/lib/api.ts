@@ -25,6 +25,7 @@ export interface BootstrapState {
   doh_provider: 'cloudflare' | 'quad9' | 'google' | 'off';
   proxy_mode: 'system' | 'direct' | 'custom' | 'pac';
   proxy_server: string;
+  password_manager_enabled: boolean;
 }
 
 export interface BookmarkItem {
@@ -38,6 +39,13 @@ export interface SitePermissionEntry {
   origin: string;
   kind: 'camera' | 'microphone' | 'geolocation' | 'notifications';
   decision: 'allow' | 'deny';
+}
+
+export interface SavedPasswordEntry {
+  id: string;
+  origin: string;
+  username: string;
+  updated_at_unix: number;
 }
 
 export interface HistoryItem {
@@ -165,6 +173,36 @@ export async function revokePermission(origin: string, kind: string): Promise<vo
 
 export async function clearPermissions(): Promise<void> {
   await postApi('permissions/clear');
+}
+
+export async function fetchPasswords(): Promise<SavedPasswordEntry[]> {
+  const res = await fetch('vela://api/passwords', { cache: 'no-store' });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.entries ?? [];
+}
+
+export async function savePassword(origin: string, username: string, password: string): Promise<boolean> {
+  const res = await postApi('passwords/save', JSON.stringify({ origin, username, password }));
+  return res.ok;
+}
+
+export async function deletePassword(id: string): Promise<void> {
+  await postApi(`passwords/delete?id=${encodeURIComponent(id)}`);
+}
+
+export async function revealPassword(id: string): Promise<string | null> {
+  const res = await postApi('passwords/reveal', JSON.stringify({ id }));
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data.password ?? null;
+}
+
+export async function importPasswordsCsv(csvText: string): Promise<number> {
+  const res = await postApi('passwords/import-csv', csvText);
+  if (!res.ok) return 0;
+  const data = await res.json();
+  return data.imported ?? 0;
 }
 
 export async function postApi(path: string, body?: string): Promise<Response> {

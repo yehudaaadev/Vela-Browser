@@ -2,13 +2,19 @@
   import { onMount } from 'svelte';
   import {
     clearPermissions,
+    deletePassword,
     fetchChromeProfiles,
+    fetchPasswords,
     fetchPermissions,
     importChromeProfile,
+    importPasswordsCsv,
     postApi,
+    revealPassword,
     revokePermission,
+    savePassword,
     type BootstrapState,
     type ChromeProfile,
+    type SavedPasswordEntry,
     type SitePermissionEntry,
   } from '../lib/api';
   import { t } from '../lib/i18n';
@@ -32,16 +38,70 @@
   let importingChrome = $state(false);
   let importStatus = $state('');
   let sitePerms = $state<SitePermissionEntry[]>([]);
+  let savedPasswords = $state<SavedPasswordEntry[]>([]);
+  let revealedMap = $state<Record<string, string>>({});
+  let newPwOrigin = $state('');
+  let newPwUser = $state('');
+  let newPwPass = $state('');
+  let pwStatus = $state('');
   const tr = $derived(t(s.locale));
 
   onMount(async () => {
-    const [profiles, perms] = await Promise.all([fetchChromeProfiles(), fetchPermissions()]);
+    const [profiles, perms, pws] = await Promise.all([
+      fetchChromeProfiles(),
+      fetchPermissions(),
+      fetchPasswords(),
+    ]);
     chromeProfiles = profiles;
     if (profiles.length > 0) {
       selectedChromeProfile = profiles[0].id;
     }
     sitePerms = perms;
+    savedPasswords = pws;
   });
+
+  async function addSavedPassword() {
+    if (!newPwOrigin.trim() || !newPwUser.trim() || !newPwPass) return;
+    const ok = await savePassword(newPwOrigin.trim(), newPwUser.trim(), newPwPass);
+    if (ok) {
+      newPwOrigin = '';
+      newPwUser = '';
+      newPwPass = '';
+      savedPasswords = await fetchPasswords();
+    }
+  }
+
+  async function toggleRevealPassword(id: string) {
+    if (revealedMap[id] !== undefined) {
+      const next = { ...revealedMap };
+      delete next[id];
+      revealedMap = next;
+      return;
+    }
+    const pw = await revealPassword(id);
+    if (pw !== null) {
+      revealedMap = { ...revealedMap, [id]: pw };
+    }
+  }
+
+  async function removeSavedPassword(id: string) {
+    await deletePassword(id);
+    const next = { ...revealedMap };
+    delete next[id];
+    revealedMap = next;
+    savedPasswords = await fetchPasswords();
+  }
+
+  async function handlePwCsvImport(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const count = await importPasswordsCsv(text);
+    pwStatus = `${count}`;
+    savedPasswords = await fetchPasswords();
+    input.value = '';
+  }
 
   async function revokeSitePerm(origin: string, kind: string) {
     await revokePermission(origin, kind);
@@ -328,6 +388,60 @@
             </div>
           {/if}
         {/if}
+        {#if match('passwords accounts login akun kata sandi autofill dpapi')}
+          <div class="row">
+            <div>
+              <strong>{tr.stPasswordsToggle}</strong>
+              <div class="desc">{tr.stPasswordsDesc}</div>
+            </div>
+            <Toggle
+              label={tr.stPasswordsToggle}
+              checked={s.password_manager_enabled}
+              onchange={(v) => save('password_manager_enabled', v ? 'true' : 'false')}
+            />
+          </div>
+          <div class="row">
+            <div class="perm-wrap">
+              <div class="perm-head">
+                <strong>{tr.stPasswords}</strong>
+                <label class="import-btn">
+                  {tr.stPwImportCsv}{pwStatus ? ` (${pwStatus})` : ''}
+                  <input type="file" accept=".csv,text/csv" onchange={handlePwCsvImport} hidden />
+                </label>
+              </div>
+              <div class="pw-add-grid">
+                <input type="text" placeholder={tr.stPwOrigin} bind:value={newPwOrigin} />
+                <input type="text" placeholder={tr.stPwUser} bind:value={newPwUser} />
+                <input type="password" placeholder={tr.stPwPass} bind:value={newPwPass} />
+                <button type="button" onclick={addSavedPassword}>{tr.stPwAdd}</button>
+              </div>
+              {#if savedPasswords.length === 0}
+                <div class="desc">{tr.stPasswordsEmpty}</div>
+              {:else}
+                <div class="perm-list">
+                  {#each savedPasswords as pw (pw.id)}
+                    <div class="perm-item">
+                      <span>
+                        <strong>{pw.origin}</strong> — {pw.username}
+                        {#if revealedMap[pw.id] !== undefined}
+                          <code>{revealedMap[pw.id]}</code>
+                        {/if}
+                      </span>
+                      <div class="pw-actions">
+                        <button type="button" onclick={() => toggleRevealPassword(pw.id)}>
+                          {revealedMap[pw.id] !== undefined ? tr.stPwHide : tr.stPwReveal}
+                        </button>
+                        <button type="button" onclick={() => removeSavedPassword(pw.id)}>
+                          {tr.stRevoke}
+                        </button>
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
         {#if match('site permissions camera microphone geolocation notifications izin situs')}
           <div class="row">
             <div class="perm-wrap">
@@ -537,5 +651,24 @@
     border-radius: var(--ox-radius-sm);
     background: var(--ox-bg-subtle);
     font-size: 12.5px;
+  }
+  .pw-add-grid {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1fr auto;
+    gap: 8px;
+    margin: 8px 0;
+  }
+  .pw-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .import-btn {
+    padding: 5px 10px;
+    border-radius: var(--ox-radius-sm);
+    border: 1px solid var(--ox-border);
+    background: var(--ox-bg-subtle);
+    font-size: 12.5px;
+    cursor: pointer;
   }
 </style>

@@ -16,6 +16,7 @@ use oxyn_core::{
     bookmarks::{Bookmark, BookmarksStore},
     downloads::{DownloadRecord, DownloadStatus},
     history::{HistoryEntry, HistoryRange, HistoryStore},
+    passwords::{MaskedPasswordEntry, PasswordStore},
     permissions::{PermissionDecision, PermissionKind, PermissionStore},
     privacy::HttpsFirstPolicy,
     session::{SessionRestoreMode, SessionState, SessionTab},
@@ -123,6 +124,7 @@ pub struct BrowserState {
     pub bookmarks: BookmarksStore,
     pub history: HistoryStore,
     pub permissions: PermissionStore,
+    pub passwords: PasswordStore,
     pub downloads: Vec<DownloadRecord>,
     pub cancelled_downloads: HashSet<u32>,
     pub closed_tabs: Vec<ClosedTabEntry>,
@@ -175,6 +177,7 @@ impl Default for BrowserState {
                 doh_provider: "cloudflare".to_string(),
                 proxy_mode: "system".to_string(),
                 proxy_server: String::new(),
+                password_manager_enabled: true,
                 private_window: false,
                 safe_mode: false,
             },
@@ -184,6 +187,7 @@ impl Default for BrowserState {
             bookmarks: BookmarksStore::default(),
             history: HistoryStore::default(),
             permissions: PermissionStore::default(),
+            passwords: PasswordStore::default(),
             downloads: Vec::new(),
             cancelled_downloads: HashSet::new(),
             closed_tabs: Vec::new(),
@@ -239,6 +243,7 @@ pub struct SharedUiSnapshot {
     pub doh_provider: String,
     pub proxy_mode: String,
     pub proxy_server: String,
+    pub password_manager_enabled: bool,
 }
 
 impl Default for SharedUiSnapshot {
@@ -270,6 +275,7 @@ impl Default for SharedUiSnapshot {
             doh_provider: "cloudflare".to_string(),
             proxy_mode: "system".to_string(),
             proxy_server: String::new(),
+            password_manager_enabled: true,
         }
     }
 }
@@ -319,6 +325,7 @@ pub fn sync_shared_ui_snapshot() {
             doh_provider: s.config.doh_provider.clone(),
             proxy_mode: s.config.proxy_mode.clone(),
             proxy_server: s.config.proxy_server.clone(),
+            password_manager_enabled: s.config.password_manager_enabled,
         }
     });
     if let Ok(mut g) = shared_ui_lock().write() {
@@ -436,6 +443,9 @@ pub fn apply_setting_api(key: String, value: String) {
                     s.config.proxy_server = config::sanitize_proxy_server(&value);
                     net_changed = true;
                 }
+                "password_manager_enabled" => {
+                    s.config.password_manager_enabled = value == "true" || value == "1";
+                }
                 _ => {}
             }
             save_config_if_allowed(&s.config);
@@ -472,6 +482,7 @@ pub fn reset_settings_section_api(section: String) {
                     s.config.doh_provider = def.doh_provider;
                     s.config.proxy_mode = def.proxy_mode;
                     s.config.proxy_server = def.proxy_server;
+                    s.config.password_manager_enabled = def.password_manager_enabled;
                     net_changed = true;
                 }
                 "adblock" => {
@@ -587,6 +598,11 @@ pub fn init_config(cfg: AppConfig) {
     };
     history.enabled = cfg.history_enabled && !cfg.private_window;
     let permissions = PermissionStore::load(&config::permissions_path());
+    let passwords = if cfg.private_window {
+        PasswordStore::default()
+    } else {
+        PasswordStore::load(&config::passwords_path())
+    };
     let https_first = HttpsFirstPolicy::new(cfg.https_first);
     with_state_mut(|s| {
         s.manager
@@ -595,6 +611,7 @@ pub fn init_config(cfg: AppConfig) {
         s.bookmarks = bookmarks;
         s.history = history;
         s.permissions = permissions;
+        s.passwords = passwords;
         s.https_first = https_first;
     });
     sync_shared_ui_snapshot();
@@ -3180,6 +3197,78 @@ pub fn import_from_chrome_profile(
         open_new_tab(Some("https://accounts.google.com"));
     }
     Ok(added)
+}
+
+pub fn passwords_list_api() -> Vec<MaskedPasswordEntry> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    dispatch_to_ui(move || {
+        let list = with_state(|s| s.passwords.list_masked());
+        let _ = tx.send(list);
+    });
+    rx.recv().unwrap_or_default()
+}
+
+pub fn passwords_save_api(origin: String, username: String, password: String) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    dispatch_to_ui(move || {
+        let res = with_state_mut(|s| {
+            let id = s.passwords.upsert(&origin, &username, &password)?;
+            if !s.config.private_window {
+                let _ = s.passwords.save(&config::passwords_path());
+            }
+            Ok(id)
+        });
+        let _ = tx.send(res);
+    });
+    rx.recv().unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
+}
+
+pub fn passwords_delete_api(id: String) -> bool {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    dispatch_to_ui(move || {
+        let deleted = with_state_mut(|s| {
+            let ok = s.passwords.delete(&id);
+            if ok && !s.config.private_window {
+                let _ = s.passwords.save(&config::passwords_path());
+            }
+            ok
+        });
+        let _ = tx.send(deleted);
+    });
+    rx.recv().unwrap_or(false)
+}
+
+pub fn passwords_reveal_api(id: String) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    dispatch_to_ui(move || {
+        let res = with_state(|s| s.passwords.reveal(&id));
+        let _ = tx.send(res);
+    });
+    rx.recv().unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
+}
+
+pub fn passwords_import_csv_api(csv: String) -> Result<usize, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    dispatch_to_ui(move || {
+        let res = with_state_mut(|s| {
+            let count = s.passwords.import_chrome_csv(&csv)?;
+            if count > 0 && !s.config.private_window {
+                let _ = s.passwords.save(&config::passwords_path());
+            }
+            Ok(count)
+        });
+        let _ = tx.send(res);
+    });
+    rx.recv().unwrap_or_else(|_| Err("UI thread unavailable".to_string()))
+}
+
+pub fn credentials_for_origin(origin: &str) -> Vec<(String, String)> {
+    with_state(|s| {
+        if !s.config.password_manager_enabled || s.config.private_window {
+            return Vec::new();
+        }
+        s.passwords.credentials_for_origin(origin)
+    })
 }
 
 #[cfg(test)]
